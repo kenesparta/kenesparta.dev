@@ -1457,6 +1457,27 @@ basic scanning runs once, at push, before these advisories were published.
 **Follow-ups.** The amd64 build, the scan's result and DSQL over TLS with Alpine's CA bundle are checked by the
 next release, which the owner tags.
 
+### SEC-027 — A `url` advisory turned the audit red on `main`
+
+**Severity:** Low · **Status:** Fixed 2026-11-29 · **Where:** `Cargo.lock`
+
+**Finding.** The `audit.yml` run on `main` of 2026-11-29 (`46228361295`), started by SEC-026's push, failed
+`cargo-audit` on **RUSTSEC-2026-0592**: `url` 2.5.8, a stack overflow in `Url::origin()` on nested `blob:` URLs
+(dated 2026-11-20, patched in 2.5.9). auruming's `main` was red on the same advisory.
+
+**Not reachable**, hence Low. `url` is in the server binary, through `aws-config`, `aws-sdk-dsql` and
+`leptos_router`. Of those, only `leptos_router` calls `origin()` on the server (`location/server.rs`), on the
+request path parsed against its `http` base. A path that starts with `/` stays `http`, so a request never reaches
+the `blob:` branch.
+
+**Change.** `cargo update -p url --precise 2.5.9`, which also moves `form_urlencoded` 1.2.2 → 1.2.3 and nothing
+else. The crate diff is the fix (`origin.rs` takes a `blob:` URL's inner origin only for `http`, `https` and
+`file`) plus parser changes toward the URL Standard. No `unsafe`, process, filesystem or network code was added,
+and there is no build script.
+
+**Verification.** `cargo audit --deny yanked --deny unsound` passes with the three allowed warnings. The workspace
+tests and the `ssr` tests of `backend` pass.
+
 ## Open findings
 
 **SEC-026 is Pending** until a release passes ECR's scan and is deployed.
