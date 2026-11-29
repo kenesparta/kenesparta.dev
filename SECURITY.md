@@ -1491,6 +1491,24 @@ fresh PostgreSQL database and updated the same post on a second run.
 
 **Follow-ups.** None for RUSTSEC-2026-0459.
 
+### SEC-029 — Both audit jobs use install-action v2.90.3
+
+**Severity:** Low · **Status:** Fixed 2026-11-29 · **Where:** `.github/workflows/audit.yml`
+
+**Finding.** PR #32 changes the third-party installer that runs in both audit jobs. SEC-003
+requires review of its upstream release, including the binaries it selects on the GitHub runner.
+
+**Change.** Updated both `taiki-e/install-action` pins from v2.89.1 to commit
+`cfdb7ed4ccc7c7dce37759eae89dc5674b469b39` (v2.90.3).
+
+**Verification.** The upstream tag resolves to that commit. The release was published on
+2026-11-08, beyond the seven-day cooldown. The installer changes include Linux distribution
+detection and an opt-in `skip` fallback. The diff preserves the `cargo-audit` manifest and
+the checksums for the pinned `uv@0.12.19`. `actionlint` passed, and both GitHub audit jobs
+succeeded with this pin. [Upstream comparison](https://github.com/taiki-e/install-action/compare/v2.89.1...v2.90.3)
+
+**Follow-ups.** None.
+
 ## Open findings
 
 **SEC-026 is Pending** until a release passes ECR's scan and is deployed.
