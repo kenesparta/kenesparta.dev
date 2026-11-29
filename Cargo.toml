@@ -45,7 +45,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 # Runtime queries (query_as + FromRow derive) — we never use the query!
 # macros, so the Docker build stays free of DATABASE_URL / offline caches.
 # `macros` is needed anyway for migrate!(), which embeds migrations/*.sql
-# into the binary at compile time (nothing extra to ship to distroless).
+# into the binary at compile time (nothing extra to ship in the image).
 # tls-rustls-aws-lc-rs keeps crypto on aws-lc (the stack the AWS SDK used).
 sqlx = { version = "0.9.0", default-features = false, features = [
     "runtime-tokio",

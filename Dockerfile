@@ -1,14 +1,26 @@
 # Tag AND digest (SECURITY.md SEC-006): the digest is what is pulled — a moved
 # or re-uploaded tag cannot change the build — and the tag keeps it readable.
 # Dependabot (docker ecosystem) bumps both together.
-FROM rust:1.100-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea AS site-builder
+#
+# Alpine, not Debian (personal-infra SEC-11): the runtime below is `scratch`
+# with musl and libgcc, as budget's is. The distroless Debian 12 runtime
+# carried libssl3, which this rustls binary never loads, and libc6: one
+# critical and eight high advisories, four of them with no Debian fix, so ECR's
+# scan blocked the release (v0.6.1). The same index as budget's
+# `rust:1.100.0-alpine3.24`.
+FROM rust:1.100-alpine3.24@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33 AS toolchain
 
+FROM toolchain AS site-builder
+
+# AWS-LC and ring (rustls) compile C; curl fetches the cargo-leptos installer.
+RUN apk add --no-cache cmake curl g++ make
 RUN rustup target add wasm32-unknown-unknown
 # cargo-leptos 0.2.46 bundles the wasm-bindgen CLI 0.2.104, which MUST match the
 # pinned `wasm-bindgen = "=0.2.104"` in Cargo.toml. If you bump one, bump both —
 # and re-pin the installer hash (SECURITY.md SEC-006). The script embeds a
 # sha256 per platform tarball it downloads, so verifying the script extends the
-# chain of custody to the cargo-leptos binary itself.
+# chain of custody to the cargo-leptos binary itself. On Alpine it installs the
+# musl build.
 RUN curl --proto '=https' --tlsv1.2 -fsSL -o /tmp/cargo-leptos-installer.sh \
       https://github.com/leptos-rs/cargo-leptos/releases/download/v0.2.46/cargo-leptos-installer.sh \
  && echo "d12461e2fd1be38e43dcf4b6ba43abf3f8ddf2689c06c2b0aa8bf499c0b796ee  /tmp/cargo-leptos-installer.sh" | sha256sum -c - \
@@ -37,19 +49,43 @@ ARG APP_BUILD
 # - --precompress writes a .br and a .gz beside every file under kdevsite, and
 #   the file handler serves those as they are instead of compressing the wasm
 #   again on every request.
+#
+# Rust links musl statically by default. -crt-static links it dynamically, as
+# budget does, so the C library that runs is the musl package the scan sees in
+# the runtime's apk database. It is set for the two musl triples only, so the
+# wasm build is untouched; the last line fails the build if the server came
+# out linked any other way.
+ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=-crt-static" \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=-crt-static"
 RUN cat apps/backend/style/parts/*.css > apps/backend/style/main.css \
  && cd apps/backend \
  && LEPTOS_HASH_FILES=true LEPTOS_HASH_FILE_NAME=/app/target/release/hash.txt \
-    cargo leptos build --release --precompress
+    cargo leptos build --release --precompress \
+ && readelf -lW /app/target/release/backend | grep -Fq '/lib/ld-musl-'
+
+# What the runtime needs, installed into an empty root from the signed
+# repositories of the pinned image: the distribution's id, the CA bundle
+# (rustls-native-certs reads /etc/ssl/certs/ca-certificates.crt) and the two
+# shared libraries. apk leaves its package database
+# there, which is what ECR's scan reads.
+FROM toolchain AS runtime-files
+RUN apk --root /runtime --initdb --no-scripts --no-cache --keys-dir /etc/apk/keys \
+      --repositories-file /etc/apk/repositories add alpine-release ca-certificates-bundle musl libgcc \
+ && test -s /runtime/lib/apk/db/installed \
+ && test -s /runtime/etc/ssl/certs/ca-certificates.crt \
+ && mkdir -m 1777 -p /runtime/tmp
 
 
-FROM gcr.io/distroless/cc-debian12:latest@sha256:e5d81ddde149641e2a9ba55be4545bc125c67de07508b03ba4c22e6eb0ded5aa AS runtime
+# No shell, no package manager, no OpenSSL: the binary, its site, musl, libgcc
+# and the CA bundle.
+FROM scratch AS runtime
+COPY --from=runtime-files /runtime/ /
 
 WORKDIR /app
 
 # Binary name is the crate name (`backend`); site assets live at the workspace
 # target root under kdevsite (site-root in apps/backend/Cargo.toml).
-COPY --from=site-builder /app/target/release/backend /app/backend
+COPY --from=site-builder --chmod=0555 /app/target/release/backend /app/backend
 COPY --from=site-builder /app/target/kdevsite /app/kdevsite
 # hash.txt goes NEXT TO THE BINARY: leptos looks for it in the directory of the
 # running executable, not in the site root. Without it, a hashed build links
@@ -65,7 +101,9 @@ COPY --from=site-builder /app/target/release/hash.txt /app/hash.txt
 # together.
 COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0@sha256:17cfd08eff1dfea3f6a9a1e9c65fdac80aa4919b6085e746615530f43f57d2f1 /lambda-adapter /opt/extensions/lambda-adapter
 
-USER nonroot:nonroot
+# `scratch` has no /etc/passwd, so the user is a number: distroless's nonroot.
+# Lambda picks its own user; off Lambda the server does not run as root.
+USER 65532:65532
 
 ENV RUST_LOG="info"
 ENV LEPTOS_OUTPUT_NAME=kenespartadev

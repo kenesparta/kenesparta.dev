@@ -1421,7 +1421,45 @@ properties change with it:
   personal-infra's N13, when the old host is gone.
 - **SEC-011** (the tunnel's control socket) retires with the tunnel.
 
+### SEC-026 — ECR's scan found libssl3 and libc6 advisories in the distroless runtime, four with no Debian fix
+
+**Severity:** Medium · **Status:** Fixed in the Dockerfile (2026-11-29); live with the first release that passes
+the scan · **Where:** `Dockerfile`, `Dockerfile.dev`
+
+**Finding.** personal-infra's SEC-11 gates each release on ECR's scan of the pushed digest: a critical or high
+finding stops it before the deploy. `v0.6.1`, the first release through that gate, stopped there (run
+`46211621511`). `gcr.io/distroless/cc-debian12@e5d81ddd…` carries libssl3 `3.0.20-1~deb12u2` and libc6
+`2.36-9+deb12u14`, with one critical and eight high advisories. Debian's security archive fixes the critical one
+and four of the highs in openssl `3.0.22`, but the pinned digest is still distroless's current `latest`. Three
+openssl highs and the glibc one (CVE-2026-84243, gettext's `LANGUAGE`) have no fix in bookworm or trixie. The
+binary uses rustls and never loads libssl3. The live `v0.6.0` is on the same digest: it scanned clean only because
+basic scanning runs once, at push, before these advisories were published.
+
+**Change.** Budget's recipe, which met the same advisories first:
+
+- The build moves to `rust:1.100-alpine3.24`, the index budget pins.
+- The server links musl dynamically (`-C target-feature=-crt-static`), so the C library that runs is a package
+  the scan can see. The flag is set for the two musl triples only, so the wasm build is untouched, and a
+  `readelf` check fails the build if the binary comes out linked any other way.
+- The runtime is `scratch` plus Alpine's `alpine-release`, `ca-certificates-bundle`, `musl` and `libgcc`,
+  installed with their apk database, which is what the scan reads. No shell, no OpenSSL, no glibc.
+- The user is `65532` by number, since `scratch` has no `/etc/passwd`.
+- `Dockerfile.dev` moves to the same base and C toolchain.
+
+**Verification (2026-11-29, an arm64 build on the owner's machine).**
+
+- The server needs `libgcc_s.so.1` and `libc.musl-aarch64.so.1`, nothing else. The image is 56 MB.
+- Against a throwaway Postgres with the baseline migration applied: `/`, `/blog`, `/about`, `/sitemap.xml` and
+  `/robots.txt` answered 200, and an unknown path 404.
+- The wasm is 726,978 bytes against the live 728,181, so `wasm-opt` still runs, and `/pkg/*` is served
+  brotli-compressed.
+
+**Follow-ups.** The amd64 build, the scan's result and DSQL over TLS with Alpine's CA bundle are checked by the
+next release, which the owner tags.
+
 ## Open findings
+
+**SEC-026 is Pending** until a release passes ECR's scan and is deployed.
 
 **SEC-024 is Pending**: RUSTSEC-2026-0459 is ignored in `.cargo/audit.toml` until a sqlx
 release lets `libsqlite3-sys` move to 0.39. The crate is in the lock but compiled into no build.
