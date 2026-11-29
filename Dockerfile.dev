@@ -1,13 +1,16 @@
-# Same digest-pinned base as the production builder (SECURITY.md SEC-006).
-FROM rust:1.100-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea
+# Same digest-pinned base as the production builder (SECURITY.md SEC-006),
+# with the same C toolchain for AWS-LC and ring.
+FROM rust:1.100-alpine3.24@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33
 
 # Install dependencies
+RUN apk add --no-cache cmake curl g++ make
 RUN rustup target add wasm32-unknown-unknown
 # cargo-leptos 0.2.46 bundles the wasm-bindgen CLI 0.2.104, which MUST match the
 # pinned `wasm-bindgen = "=0.2.104"` in Cargo.toml. If you bump one, bump both —
 # and re-pin the installer hash (SECURITY.md SEC-006). The script embeds a
 # sha256 per platform tarball it downloads, so verifying the script extends the
-# chain of custody to the cargo-leptos binary itself.
+# chain of custody to the cargo-leptos binary itself. On Alpine it installs the
+# musl build.
 RUN curl --proto '=https' --tlsv1.2 -fsSL -o /tmp/cargo-leptos-installer.sh \
       https://github.com/leptos-rs/cargo-leptos/releases/download/v0.2.46/cargo-leptos-installer.sh \
  && echo "d12461e2fd1be38e43dcf4b6ba43abf3f8ddf2689c06c2b0aa8bf499c0b796ee  /tmp/cargo-leptos-installer.sh" | sha256sum -c - \

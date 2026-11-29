@@ -10,7 +10,7 @@ services:
     restart: unless-stopped
     networks:
       - app-network
-    # No healthcheck: the distroless runtime has no curl, no shell, nothing to
+    # No healthcheck: the `scratch` runtime has no curl, no shell, nothing to
     # probe with — the old curl-based check reported "unhealthy" forever.
     # Health in production is CloudFront/Caddy's concern (personal-infra).
 
