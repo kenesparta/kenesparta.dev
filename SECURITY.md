@@ -1203,8 +1203,7 @@ would have reported it at the same time.
 
 ### SEC-024 — A SQLite advisory against a crate that no build compiles turned the audit red; Rust 1.100 and the week's pins
 
-**Severity:** Low · **Status:** Pending (ignored since 2026-11-12; blocked on a sqlx release that
-allows `libsqlite3-sys` 0.39) · **Where:** `.cargo/audit.toml`, `rust-toolchain.toml`,
+**Severity:** Low · **Status:** Fixed 2026-11-29 (see SEC-028) · **Where:** `.cargo/audit.toml`, `rust-toolchain.toml`,
 `Cargo.toml`, `clippy.toml`, `Dockerfile`, `Dockerfile.dev`, `Cargo.lock`,
 `.github/workflows/audit.yml`, `apps/backend/end2end/pyproject.toml`, `apps/backend/end2end/uv.lock`
 
@@ -1336,12 +1335,7 @@ The local updates reproduce each PR byte for byte: #29's lock delta, #28's `audi
   rustup download, re-run it.
 
 **Follow-ups.**
-- **Remove the ignore** once a sqlx release allows `libsqlite3-sys` 0.39: bump sqlx, then
-  `cargo update -p libsqlite3-sys`. A Dependabot sqlx bump alone will not move it, because 0.30.1
-  still satisfies the relaxed range. Then delete the entry in `.cargo/audit.toml` (and the file,
-  if it is empty) and check that the audit stays green. Until then, the ignore would also hide a
-  real build of the crate. Before any change that adds SQLite, re-run the `cargo tree` check
-  above.
+- SEC-028 completed the SQLite follow-up with SQLx 0.9.1 and removed the audit exception.
 - `proc-macro-error2`'s E0365 report will become a hard error in a future Rust release. When it
   does, the toolchain bump needs a leptos release whose macros no longer depend on it (SEC-007
   tracks the crate as `unmaintained`).
@@ -1478,15 +1472,31 @@ and there is no build script.
 **Verification.** `cargo audit --deny yanked --deny unsound` passes with the three allowed warnings. The workspace
 tests and the `ssr` tests of `backend` pass.
 
+### SEC-028 — SQLx 0.9.1 allows the SQLite audit exception to be retired
+
+**Severity:** Low · **Status:** Fixed 2026-11-29 · **Where:** `Cargo.lock`, `.cargo/audit.toml` (removed)
+
+**Finding.** Dependabot PR #36 upgraded SQLx to 0.9.1. Its optional SQLite driver accepts
+`libsqlite3-sys` versions from 0.30.1 through 0.40.x, so Cargo kept 0.30.1 and SEC-024's
+exception still masked RUSTSEC-2026-0459. The PR's failing audit also predated the `url` fix in SEC-027.
+
+**Change.** Brought the PR up to date with `main`, updated `libsqlite3-sys` to 0.40.0 and removed
+the sole audit exception. The SQLx update selects `whoami` 2.1.0 because 2.1.2 with the
+`std` feature requires a newer `web-sys` than the pinned hydration toolchain permits.
+
+**Verification.** `cargo audit --deny yanked --deny unsound` passed with three maintenance warnings.
+The 14 new or changed crate archives matched their crates.io checksums. All 31 workspace tests
+passed with the ingest and server features enabled. Ingest applied the embedded migration to a
+fresh PostgreSQL database and updated the same post on a second run.
+
+**Follow-ups.** None for RUSTSEC-2026-0459.
+
 ## Open findings
 
 **SEC-026 is Pending** until a release passes ECR's scan and is deployed.
 
-**SEC-024 is Pending**: RUSTSEC-2026-0459 is ignored in `.cargo/audit.toml` until a sqlx
-release lets `libsqlite3-sys` move to 0.39. The crate is in the lock but compiled into no build.
-Apart from it, SEC-013 was the last finding open and closed on 2026-08-31, verified against live
-AWS rather than against Terraform state. Every finding of the 2026-08-23 audit (SEC-001 … SEC-012)
-plus SEC-013 … SEC-016 and SEC-018 … SEC-023 is Fixed above, and SEC-017 is Accepted.
+SEC-024 closed with SEC-028. Every finding of the 2026-08-23 audit (SEC-001 … SEC-012)
+plus SEC-013 … SEC-016 and SEC-018 … SEC-024 is Fixed above, and SEC-017 is Accepted.
 
 Two things are *tracked but not findings against this repository*, both recorded in full on their
 entries: `typst-resume`'s OIDC trust lists only the plain subject spelling and will break opaquely
