@@ -10,10 +10,15 @@ policy that breaks any of those fails here, not in production.
 import re
 
 import pytest
-from playwright.sync_api import APIRequestContext, ConsoleMessage, Page, Request, Response, expect
+from playwright.sync_api import APIRequestContext, ConsoleMessage, Page, Request, expect
 
 POLICY = re.compile(r"script-src 'self' 'nonce-[A-Za-z0-9_-]{16,}' 'wasm-unsafe-eval'")
 FALLBACK_POLICY = "default-src 'none'; frame-ancestors 'none'"
+
+# cargo-leptos adds a content hash to production bundle names.
+BUNDLE_PATH = r"/pkg/kenespartadev(?:\.[A-Za-z0-9_-]+)?"
+JS_BUNDLE = re.compile(rf"{BUNDLE_PATH}\.js$")
+WASM_BUNDLE = re.compile(rf"{BUNDLE_PATH}\.wasm$")
 
 # Only genuine policy violations and uncaught exceptions. A bare console-error
 # filter would also catch e.g. Chromium logging the 404 status of a not-found
@@ -33,14 +38,6 @@ def watch(page: Page) -> list[str]:
     page.on("console", on_console)
     page.on("pageerror", lambda err: violations.append(f"pageerror: {err}"))
     return violations
-
-
-def is_js(r: Response) -> bool:
-    return r.url.endswith("/pkg/kenespartadev.js")
-
-
-def is_wasm(r: Response) -> bool:
-    return r.url.endswith("/pkg/kenespartadev.wasm")
 
 
 def first_post_path(api: APIRequestContext) -> str | None:
@@ -88,7 +85,7 @@ def test_non_page_responses_get_the_no_script_fallback_policy(api: APIRequestCon
 @pytest.mark.parametrize("path", ["/", "/blog"])
 def test_hydrates_under_the_enforced_policy(page: Page, path: str) -> None:
     violations = watch(page)
-    with page.expect_response(is_js) as js, page.expect_response(is_wasm) as wasm:
+    with page.expect_response(JS_BUNDLE) as js, page.expect_response(WASM_BUNDLE) as wasm:
         page.goto(path)
     # The nonce'd inline script ran (it is what imports the module) and the
     # wasm it fetches was allowed through connect-src.
@@ -103,7 +100,7 @@ def test_a_post_page_hydrates_under_the_enforced_policy(page: Page, api: APIRequ
     if path is None:
         pytest.skip("no published posts in this database")
     violations = watch(page)
-    with page.expect_response(is_wasm) as wasm:
+    with page.expect_response(WASM_BUNDLE) as wasm:
         page.goto(path)
     assert wasm.value.status == 200
     page.wait_for_load_state("networkidle")
@@ -119,7 +116,7 @@ def test_client_side_routing_and_server_function_fetches_work_under_the_policy(
         pytest.skip("no published posts in this database")
     violations = watch(page)
     # The waiter is armed on entering the block, before goto fires the request.
-    with page.expect_response(is_wasm):
+    with page.expect_response(WASM_BUNDLE):
         page.goto("/blog")
     page.wait_for_load_state("networkidle")
 
