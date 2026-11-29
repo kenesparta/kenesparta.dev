@@ -184,8 +184,8 @@ docker run -p 3000:3000 kenespartadev
 ```
 
 The multi-stage Dockerfile:
-1. **Builder**: Uses `rust:1.100`, installs cargo-leptos, builds release binary
-2. **Runtime**: Uses distroless image, runs as non-root user
+1. **Builder**: Uses `rust:1.100` on Alpine, installs cargo-leptos, builds the release binary against musl
+2. **Runtime**: `scratch` with musl, libgcc and the CA bundle (no shell, no OpenSSL), runs as non-root user
 
 ## Infrastructure
 
