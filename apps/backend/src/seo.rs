@@ -11,7 +11,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use bc_blog::application::dto::BlogPostSummaryDTO;
 use bc_blog::domain::model::PostStatus;
-use chrono::DateTime;
+use utc_time::DateTime;
 
 use crate::app::constants::{BLOG_DESCRIPTION, EMAIL, META_DESCRIPTION, SITE_URL};
 use crate::http::ServerState;

@@ -19,7 +19,7 @@ leptos_router.workspace = true
 serde.workspace = true
 # JSON-LD (schema.org) blocks rendered by the UI on both targets.
 serde_json.workspace = true
-chrono.workspace = true
+utc-time = { path = "../../crates/utc-time" }
 
 # Bounded Context. Its domain is pure data, so it compiles to wasm too and the
 # UI can use its DTOs directly (no view-model duplication). Only the concrete

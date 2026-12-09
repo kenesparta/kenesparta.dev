@@ -1544,6 +1544,39 @@ actions, not crates (SEC-019), and there was no older choice: `aws-smithy-types`
 - `cargo audit --deny yanked --deny unsound` passes with 0.23.0, the version CI installs, leaving the two allowed
   warnings that come through leptos (SEC-007).
 
+### SEC-031 — `chrono` is unmaintained; `crates/utc-time` replaces it
+
+**Severity:** Low · **Status:** Fixed 2026-12-08, live with the next release · **Where:** `crates/utc-time/` (new),
+`apps/backend/src/persistence/timestamptz.rs` (new), the crates that used `chrono`, `Cargo.lock`
+
+**Finding.** **RUSTSEC-2026-0543**: `chrono` is unmaintained and no version is patched. It only warned, but it parsed
+the posts' dates, read every timestamp from the database and was compiled into both the server and the wasm bundle.
+
+**Change.** The owner chose to maintain the replacement. `utc-time` holds a UTC instant and does what the site used
+`chrono` for: the clock, Unix timestamps, RFC 3339, RFC 2822 and `strftime`-style formats. It forbids `unsafe` and
+depends on `thiserror`, plus `js-sys` in the browser. sqlx's `chrono` feature went too, so `timestamptz.rs` encodes
+the column with the same eight bytes sqlx did. The lock loses `chrono` and eight crates that only it needed.
+
+It differs from `chrono` on purpose in three places, all stricter: the parser refuses U+2212 as a minus sign, a
+second 60 anywhere but 23:59 UTC, and an instant outside the years 0000 to 9999 in UTC. With that range every value
+can be written; `chrono`'s `to_rfc2822` panics past the year 9999.
+
+**Verification (2026-12-08).**
+
+- Against `chrono` 0.4.45, the text, fields and timestamps are equal on all 3,652,425 midnights of the range and on
+  3,000,000 random instants. Of 6,000,000 generated date strings the two parsers disagree only on the three cases
+  above.
+- The old and the new server, on one Postgres 18, returned the same bytes for `/sitemap.xml`, `/feed.xml`,
+  `/llms.txt`, `/blog` and the post pages, once the CSP nonce is masked. The old and the new `ingest` wrote the same
+  dates.
+- The Playwright suite passes on the release build, and the wasm renders the same dates as the server.
+- Reviewers tried to break the crate and its tests: one wrong error kind in the parser and 27 of 164 deliberate
+  faults that no test noticed, most importantly in the `timestamptz` codec. The parser is fixed, and the tests now
+  cover what was missed.
+
+**Follow-ups.** No advisory database will ever name this crate: its bugs are this repository's to find. Aurora DSQL
+was not exercised; the bytes and the type OID it receives are the ones sqlx's codec sent.
+
 ## Open findings
 
 **SEC-026 is Pending** until a release passes ECR's scan and is deployed.

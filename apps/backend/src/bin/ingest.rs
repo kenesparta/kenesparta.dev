@@ -20,6 +20,7 @@ use backend::{composition, migrations};
 use bc_blog::application::use_cases::UpsertPostCommand;
 use pulldown_cmark::{Options, Parser, html};
 use serde::Deserialize;
+use utc_time::DateTime;
 
 /// TOML frontmatter between `+++` fences (Zola-style).
 #[derive(Debug, Deserialize)]
@@ -78,7 +79,7 @@ fn parse_post(path: &Path) -> Result<UpsertPostCommand, Box<dyn std::error::Erro
     let raw = std::fs::read_to_string(path)?;
     let (front, body) = split_frontmatter(&raw)?;
     let fm: Frontmatter = toml::from_str(front)?;
-    let date = chrono::DateTime::parse_from_rfc3339(&fm.date)
+    let date = DateTime::parse_from_rfc3339(&fm.date)
         .map_err(|e| format!("invalid `date` (want RFC 3339): {e}"))?
         .timestamp();
     let slug = match fm.slug {

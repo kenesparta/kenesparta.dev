@@ -2,6 +2,9 @@
 resolver = "3"
 
 members = [
+    # UTC date-times, in place of chrono (SECURITY.md SEC-031).
+    "crates/utc-time",
+
     # Shared kernel: truly cross-cutting types.
     "crates/shared-kernel",
 
@@ -52,7 +55,6 @@ sqlx = { version = "0.9.0", default-features = false, features = [
     "tls-rustls-aws-lc-rs",
     "postgres",
     "uuid",
-    "chrono",
     "migrate",
     "macros",
     # tags is a jsonb column since the move to Aurora DSQL, which stores no
@@ -71,7 +73,6 @@ console_error_panic_hook = "0.1"
 
 # Cross-cutting — usable from the Bounded Contexts.
 async-trait = "0.1"
-chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

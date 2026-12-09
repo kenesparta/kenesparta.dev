@@ -223,6 +223,7 @@ make dev/destroy # Destroy resources
 ├── content/
 │   └── posts/              # Blog posts: Markdown + TOML frontmatter (source of truth)
 ├── crates/
+│   ├── utc-time/           # UTC date-times, in place of chrono
 │   ├── shared-kernel/      # Cross-cutting types (DomainError, Datetime, PostUuid)
 │   └── bc-blog/            # Blog Bounded Context (domain + application, no runtime/IO)
 ├── apps/

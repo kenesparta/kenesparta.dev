@@ -10,5 +10,5 @@ unsafe_code = "forbid"
 
 [dependencies]
 thiserror.workspace = true
-chrono.workspace = true
+utc-time = { path = "../utc-time" }
 uuid.workspace = true

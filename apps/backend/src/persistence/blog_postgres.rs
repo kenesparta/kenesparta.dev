@@ -6,10 +6,12 @@
 use async_trait::async_trait;
 use bc_blog::domain::model::{BlogPost, PostStatus};
 use bc_blog::domain::repository::{BlogRepository, RepositoryError};
-use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use sqlx::types::Json;
+use utc_time::DateTime;
 use uuid::Uuid;
+
+use super::timestamptz::Timestamptz;
 
 #[derive(sqlx::FromRow)]
 struct BlogPostRow {
@@ -24,9 +26,9 @@ struct BlogPostRow {
     /// (personal-infra G51).
     tags: Json<Vec<String>>,
     status: String,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
-    published_at: Option<DateTime<Utc>>,
+    created_at: Timestamptz,
+    updated_at: Timestamptz,
+    published_at: Option<Timestamptz>,
 }
 
 impl From<BlogPostRow> for BlogPost {
@@ -37,9 +39,9 @@ impl From<BlogPostRow> for BlogPost {
                 "published" => PostStatus::Published,
                 _ => PostStatus::Draft,
             },
-            created_at: row.created_at.timestamp(),
-            updated_at: row.updated_at.timestamp(),
-            published_at: row.published_at.map(|t| t.timestamp()),
+            created_at: row.created_at.0.timestamp(),
+            updated_at: row.updated_at.0.timestamp(),
+            published_at: row.published_at.map(|t| t.0.timestamp()),
             title: row.title,
             slug: row.slug,
             content: row.content,
@@ -55,8 +57,9 @@ fn infra(err: sqlx::Error) -> RepositoryError {
     RepositoryError::Infrastructure(err.to_string())
 }
 
-fn to_utc(secs: i64) -> Result<DateTime<Utc>, RepositoryError> {
+fn to_timestamptz(secs: i64) -> Result<Timestamptz, RepositoryError> {
     DateTime::from_timestamp(secs, 0)
+        .map(Timestamptz)
         .ok_or_else(|| RepositoryError::Infrastructure(format!("timestamp out of range: {secs}")))
 }
 
@@ -127,7 +130,7 @@ impl BlogRepository for PostgresBlogRepository {
     async fn upsert(&self, post: &BlogPost) -> Result<(), RepositoryError> {
         let post_id = Uuid::parse_str(&post.post_id)
             .map_err(|e| RepositoryError::Infrastructure(format!("invalid post_id: {e}")))?;
-        let published_at = post.published_at.map(to_utc).transpose()?;
+        let published_at = post.published_at.map(to_timestamptz).transpose()?;
 
         // post_id and created_at are intentionally NOT updated on conflict:
         // ids and URLs stay stable across re-ingests.
@@ -156,8 +159,8 @@ impl BlogRepository for PostgresBlogRepository {
         .bind(&post.author)
         .bind(Json(&post.tags))
         .bind(post.status.as_str())
-        .bind(to_utc(post.created_at)?)
-        .bind(to_utc(post.updated_at)?)
+        .bind(to_timestamptz(post.created_at)?)
+        .bind(to_timestamptz(post.updated_at)?)
         .bind(published_at)
         .execute(&self.pool)
         .await
