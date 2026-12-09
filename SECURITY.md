@@ -1509,6 +1509,41 @@ succeeded with this pin. [Upstream comparison](https://github.com/taiki-e/instal
 
 **Follow-ups.** None.
 
+### SEC-030 — Three `serde_json` advisories and two yanks turned the audit red on `main`
+
+**Severity:** Low · **Status:** Fixed 2026-12-08, live with the next release · **Where:** `Cargo.lock`
+
+**Finding.** `cargo-audit` failed on `main` from 2026-12-06 (run `47711066680`), first for the yanked
+`pin-project-lite` 0.2.17 alone, then also for `serde_json` 1.0.154: **RUSTSEC-2026-0649** (a `RawValue` read from
+a `Map` skips validation) and **RUSTSEC-2026-0650** (a crafted `RawValue` key bypasses the recursion limit and
+overflows the stack). On 2026-12-08 the database added **RUSTSEC-2026-0659** (a `bool` map key can yield a
+non-UTF-8 error message), and `serde`, `serde_core` and `serde_derive` 1.0.229 were yanked.
+
+**Not reachable**, hence Low, although axum and sqlx do enable `raw_value` in the server. Server-function arguments
+arrive URL-encoded and are read by `serde_qs`; no handler extracts JSON. What the server parses with `serde_json` is
+the `tags` column, which only `ingest` writes, and its own log fields. Nothing reads a `RawValue` from a `Map` or a
+map with `bool` keys. This was judged by reading the code, not by sending payloads.
+
+**The yanks.** `pin-project-lite` 0.2.7 to 0.2.18 were yanked for a soundness bug
+([#100](https://github.com/taiki-e/pin-project-lite/issues/100): `project_replace` together with `PinnedDrop`). No
+crate in the graph combines the two on one type. `serde` 1.0.229 was yanked for a wrong minimum Rust version
+([#3088](https://github.com/serde-rs/serde/issues/3088)), not for security.
+
+**Change.** `serde_json` 1.0.154 → 1.0.157, `pin-project-lite` 0.2.17 → 0.2.19, and `serde`, `serde_core` and
+`serde_derive` 1.0.229 → 1.0.230. `serde` 1.0.230 was hours old when it was taken. The week-old rule is stated for
+actions, not crates (SEC-019), and there was no older choice: `aws-smithy-types` 1.9.4 requires `^1.0.229`, so
+1.0.228 does not resolve.
+
+**Verification.**
+
+- The archives match the index checksums and, apart from the files cargo generates, the tagged upstream source. The
+  publishers are those of earlier releases. The diffs add no process or network code; `serde_json`'s build script now
+  writes two generated files to `OUT_DIR`.
+- crates.io records `pin-project-lite` 0.2.19 as published from commit `0b63b659`, the parent of the tagged
+  `84b4841c`, which changes only the changelog and the version. Earlier releases show the same pattern.
+- `cargo audit --deny yanked --deny unsound` passes with 0.23.0, the version CI installs, leaving the two allowed
+  warnings that come through leptos (SEC-007).
+
 ## Open findings
 
 **SEC-026 is Pending** until a release passes ECR's scan and is deployed.
