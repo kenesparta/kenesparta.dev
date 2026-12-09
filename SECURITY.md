@@ -1577,6 +1577,46 @@ can be written; `chrono`'s `to_rfc2822` panics past the year 9999.
 **Follow-ups.** No advisory database will ever name this crate: its bugs are this repository's to find. Aurora DSQL
 was not exercised; the bytes and the type OID it receives are the ones sqlx's codec sent.
 
+### SEC-032 — The week's action pins and base image, and the pins #37 merged without an entry
+
+**Severity:** Low · **Status:** Fixed 2026-12-08; the two AWS actions first run with the next release ·
+**Where:** `.github/workflows/audit.yml`, `.github/workflows/publish-image.yml`, `Dockerfile`, `Dockerfile.dev`
+
+**Finding.** Dependabot PRs #39 and #40 move the Rust base image and two actions, one of which assumes the AWS role in
+the release job. PR #37, merged on 2026-12-06, had moved `install-action` and `amazon-ecr-login` with no entry here,
+and the ledger had never named `configure-aws-credentials` or `amazon-ecr-login` at all.
+
+**Change.**
+
+| Pin | From | To | Published | PR |
+|---|---|---|---|---|
+| `taiki-e/install-action` | v2.90.3 | v2.90.8 `fe3acb53` | 2026-11-21 | #37 |
+| `taiki-e/install-action` | v2.90.8 | v2.90.11 `073e1fd0` | 2026-11-26 | #40 |
+| `aws-actions/amazon-ecr-login` | v2.1.7 | v2.2.0 `7290e214` | 2026-11-17 | #37 |
+| `aws-actions/configure-aws-credentials` | v6.3.0 | v6.3.1 `45666896` | 2026-11-25 | #40 |
+| `rust:1.100-alpine3.24` | `8d0e82ab` | `18f97694` | 2026-11-30 | #39 |
+
+The `Dockerfile` comment that called the base "the same index as budget's" is gone: it stopped being true here.
+
+**Verification.** Every SHA is the commit its upstream tag names, and every release was at least a week old.
+
+- `install-action`: `action.yml`, `main.sh` and the checksums of `uv@0.12.19` are the same from v2.90.3 to v2.90.11.
+  #37 did move the `cargo-audit` that `audit.yml` installs, from 0.22.2 to 0.23.0, whose checksums match the RustSec
+  release. It still fails the job on a yanked crate and on a vulnerability.
+- `configure-aws-credentials`: `action.yml` and the OIDC, assume-role and credential-export sources are unchanged. The
+  one change in its own code aborts a proxied request whose `CONNECT` is refused.
+- `amazon-ecr-login`: one new input, `ecr-private-token-type`, whose default keeps the old behaviour. The `registry`
+  output means the same.
+- For both AWS actions the bundled `dist/` was compared with the source diff and the locked npm packages, not rebuilt.
+- The base image is Docker's official one for that tag. Rust goes from 1.100.0 to 1.100.1 and `zstd-libs` from 1.5.7 to
+  1.6.0; no other package changes. Releases already compiled with 1.100.1, which rustup downloads for the `1.100`
+  channel whatever the image carries. An arm64 build on the new digest served the pages, the feeds and the
+  brotli-compressed bundle from a throwaway Postgres.
+
+**Follow-ups.** The next release is the first run of `amazon-ecr-login` v2.2.0 and `configure-aws-credentials` v6.3.1,
+and the first amd64 build on this digest. `audit.yml` does not run for a PR that changes only a Dockerfile, so #39 had
+no checks.
+
 ## Open findings
 
 **SEC-026 is Pending** until a release passes ECR's scan and is deployed.

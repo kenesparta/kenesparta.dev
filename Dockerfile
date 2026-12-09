@@ -6,9 +6,8 @@
 # with musl and libgcc, as budget's is. The distroless Debian 12 runtime
 # carried libssl3, which this rustls binary never loads, and libc6: one
 # critical and eight high advisories, four of them with no Debian fix, so ECR's
-# scan blocked the release (v0.6.1). The same index as budget's
-# `rust:1.100.0-alpine3.24`.
-FROM rust:1.100-alpine3.24@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33 AS toolchain
+# scan blocked the release (v0.6.1).
+FROM rust:1.100-alpine3.24@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915 AS toolchain
 
 FROM toolchain AS site-builder
 
