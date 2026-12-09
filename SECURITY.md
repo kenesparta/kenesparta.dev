@@ -1349,7 +1349,7 @@ The local updates reproduce each PR byte for byte: #29's lock delta, #28's `audi
 
 ### SEC-025 — The move to Lambda and Aurora DSQL: the origin check moves into the app, production loses its database password, and the SDK's credential log is capped
 
-**Severity:** Medium · **Status:** Fixed in code (2026-11-16); live with the first Lambda release · **Where:**
+**Severity:** Medium · **Status:** Fixed 2026-11-16, live since `v0.6.0` · **Where:**
 `apps/backend/src/{origin_gate,dsql,migrations,configuration,composition,telemetry,http,main}.rs`,
 `apps/backend/src/bin/ingest.rs`, `apps/backend/migrations/`, `Dockerfile`,
 `.github/workflows/publish-image.yml`, `Makefile`, `Cargo.toml`, `apps/backend/Cargo.toml`, `Cargo.lock`
@@ -1417,8 +1417,7 @@ properties change with it:
 
 ### SEC-026 — ECR's scan found libssl3 and libc6 advisories in the distroless runtime, four with no Debian fix
 
-**Severity:** Medium · **Status:** Fixed in the Dockerfile (2026-11-29); live with the first release that passes
-the scan · **Where:** `Dockerfile`, `Dockerfile.dev`
+**Severity:** Medium · **Status:** Fixed 2026-11-29, live since `v0.6.2` · **Where:** `Dockerfile`, `Dockerfile.dev`
 
 **Finding.** personal-infra's SEC-11 gates each release on ECR's scan of the pushed digest: a critical or high
 finding stops it before the deploy. `v0.6.1`, the first release through that gate, stopped there (run
@@ -1448,8 +1447,11 @@ basic scanning runs once, at push, before these advisories were published.
 - The wasm is 726,978 bytes against the live 728,181, so `wasm-opt` still runs, and `/pkg/*` is served
   brotli-compressed.
 
-**Follow-ups.** The amd64 build, the scan's result and DSQL over TLS with Alpine's CA bundle are checked by the
-next release, which the owner tags.
+**Follow-ups, closed with `v0.6.2` (2026-11-29, run `46228665556`).** The amd64 build passed, ECR's scan of
+`sha256:38bfa90f…` reported no finding at any severity, and the function was updated to that digest. `v0.6.3` passed
+the same gate on 2026-12-09 (run `48218336631`). DSQL over TLS works, but not through Alpine's CA bundle, as this
+entry assumed: sqlx's `tls-rustls-aws-lc-rs` feature trusts the Mozilla roots compiled into the binary
+(`webpki-roots`). Only the AWS SDK's HTTP client would read the bundle.
 
 ### SEC-027 — A `url` advisory turned the audit red on `main`
 
@@ -1511,7 +1513,7 @@ succeeded with this pin. [Upstream comparison](https://github.com/taiki-e/instal
 
 ### SEC-030 — Three `serde_json` advisories and two yanks turned the audit red on `main`
 
-**Severity:** Low · **Status:** Fixed 2026-12-08, live with the next release · **Where:** `Cargo.lock`
+**Severity:** Low · **Status:** Fixed 2026-12-08, live since `v0.6.3` · **Where:** `Cargo.lock`
 
 **Finding.** `cargo-audit` failed on `main` from 2026-12-06 (run `47711066680`), first for the yanked
 `pin-project-lite` 0.2.17 alone, then also for `serde_json` 1.0.154: **RUSTSEC-2026-0649** (a `RawValue` read from
@@ -1546,7 +1548,7 @@ actions, not crates (SEC-019), and there was no older choice: `aws-smithy-types`
 
 ### SEC-031 — `chrono` is unmaintained; `crates/utc-time` replaces it
 
-**Severity:** Low · **Status:** Fixed 2026-12-08, live with the next release · **Where:** `crates/utc-time/` (new),
+**Severity:** Low · **Status:** Fixed 2026-12-08, live since `v0.6.3` · **Where:** `crates/utc-time/` (new),
 `apps/backend/src/persistence/timestamptz.rs` (new), the crates that used `chrono`, `Cargo.lock`
 
 **Finding.** **RUSTSEC-2026-0543**: `chrono` is unmaintained and no version is patched. It only warned, but it parsed
@@ -1575,11 +1577,15 @@ can be written; `chrono`'s `to_rfc2822` panics past the year 9999.
   cover what was missed.
 
 **Follow-ups.** No advisory database will ever name this crate: its bugs are this repository's to find. Aurora DSQL
-was not exercised; the bytes and the type OID it receives are the ones sqlx's codec sent.
+was not exercised; the bytes and the type OID it receives are the ones sqlx's codec sent. `v0.6.3` runs the codec in
+production, where no post is published yet, so `/blog`, `/feed.xml` and `/sitemap.xml` decode no date. The draft's
+URL answers 404, and a failed read would answer with the error page instead. That 404 proves a successful read only
+if the draft SEC-025 upserted on 2026-11-16 is still in the table, which was not checked. The next
+`make blog/publish` is the codec's first write to DSQL.
 
 ### SEC-032 — The week's action pins and base image, and the pins #37 merged without an entry
 
-**Severity:** Low · **Status:** Fixed 2026-12-08; the two AWS actions first run with the next release ·
+**Severity:** Low · **Status:** Fixed 2026-12-08, live since `v0.6.3` ·
 **Where:** `.github/workflows/audit.yml`, `.github/workflows/publish-image.yml`, `Dockerfile`, `Dockerfile.dev`
 
 **Finding.** Dependabot PRs #39 and #40 move the Rust base image and two actions, one of which assumes the AWS role in
@@ -1613,16 +1619,16 @@ The `Dockerfile` comment that called the base "the same index as budget's" is go
   channel whatever the image carries. An arm64 build on the new digest served the pages, the feeds and the
   brotli-compressed bundle from a throwaway Postgres.
 
-**Follow-ups.** The next release is the first run of `amazon-ecr-login` v2.2.0 and `configure-aws-credentials` v6.3.1,
-and the first amd64 build on this digest. `audit.yml` does not run for a PR that changes only a Dockerfile, so #39 had
-no checks.
+**Follow-ups.** `v0.6.3` (2026-12-09, run `48218336631`) was the first run of `amazon-ecr-login` v2.2.0 and
+`configure-aws-credentials` v6.3.1, and the first amd64 build on this digest. Every step passed: ECR's scan of
+`sha256:dfb4dfd6…` reported no finding, and the function runs that digest. `audit.yml` does not run for a PR that
+changes only a Dockerfile, so #39 had no checks.
 
 ## Open findings
 
-**SEC-026 is Pending** until a release passes ECR's scan and is deployed.
-
-SEC-024 closed with SEC-028. Every finding of the 2026-08-23 audit (SEC-001 … SEC-012)
-plus SEC-013 … SEC-016 and SEC-018 … SEC-024 is Fixed above, and SEC-017 is Accepted.
+SEC-026 closed with `v0.6.2`, and SEC-024 with SEC-028. Every finding of the 2026-08-23 audit
+(SEC-001 … SEC-012) plus SEC-013 … SEC-016 and SEC-018 … SEC-032 is Fixed above, and SEC-017 is
+Accepted.
 
 Two things are *tracked but not findings against this repository*, both recorded in full on their
 entries: `typst-resume`'s OIDC trust lists only the plain subject spelling and will break opaquely

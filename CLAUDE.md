@@ -12,12 +12,12 @@ access is an OIDC role, from `v*` tags only, that can push to that one repositor
 pushed digest. Blog posts are Markdown files in `content/posts/` ingested into **Aurora DSQL** (personal-infra
 AD-19), reached with IAM tokens: there is no database password anywhere.
 
-Until personal-infra's cutover (its N9) the public name still reaches the old Lightsail host, which runs the last
-image the old account received, from its own Postgres; it gets no new release (its G63).
+The public name has reached this function since personal-infra moved the blog on 2026-11-17 (its N9 and N10). The
+old Lightsail host and its Postgres were stopped and then destroyed with the old account on 2026-11-27 (its N13).
 
 **All infrastructure lives in the sibling repo `../personal-infra`** — Terraform for everything AWS: Route 53, ACM,
 CloudFront, the Lambda functions and their URLs, the Aurora DSQL clusters and their backups, ECR and the CI roles.
-Its old host (Ansible, Caddy, Postgres) lives on only in its worktree of `pre-account-migration` until its N13. Its `spec/` directory is the authoritative record of every infra decision; read it before
+Its `spec/` directory is the authoritative record of every infra decision; read it before
 proposing infra changes, and make them there, not here. This repo builds and ships the application image; nothing
 more. The old `tf/` directory (Lightsail Container Service, ECR, per-repo CloudFront) was deleted in the migration —
 do not recreate it. Today's ECR repository and its push role are personal-infra's (spec AD-15), not a revival of it.
@@ -179,8 +179,7 @@ runs `ingest` as **`blog_owner`**, the schema's owner, to which personal-infra's
 connecting as the role is the only way to own what a migration creates: a table created
 by `blog_owner` inherits the grant that lets the function's `blog_app` read it.
 `blog/build` still compiles the binary first with no secret in its environment (SEC-001),
-and the run unsets `DATABASE_URL`. Until personal-infra's N9 the public site reads the
-old host's Postgres, so a post published here is live only on the new function.
+and the run unsets `DATABASE_URL`. The public site reads the same cluster.
 
 **Building for production:**
 ```bash
@@ -276,17 +275,16 @@ docker build -t kenespartadev .   # build context is the workspace root
 ```
 
 The root `docker-compose.yml` (and `make prod/run`) exists only to smoke-test the
-production image locally. The host does NOT use it — the compose file that actually
-runs in production is rendered by personal-infra's Ansible.
+production image locally. Production does not use compose: the image runs as the
+Lambda function `blog`.
 
 ### Infrastructure (../personal-infra)
 
-Provisioning and host configuration are not done from this repo. In `../personal-infra`:
-`make login` (AWS SSO) and Terraform plan/apply for the AWS edge; `make configure`
-(Ansible `site.yml`) for host config; `make harden` deliberately separate. Adding or
-changing a service is an edit to its `projects.yml` — one file read by both Terraform
-and Ansible. Read its `spec/` (and `CLAUDE.md`) first; it records decisions and
-rejected alternatives that are not obvious from the code.
+Provisioning is not done from this repo. In `../personal-infra`: `make login` (AWS SSO),
+then `make plan` and `make apply`. Adding or changing a service is an edit to its
+`projects.yml`, which Terraform reads. There is no host and no Ansible any more. Read
+its `spec/` (and `CLAUDE.md`) first; it records decisions and rejected alternatives
+that are not obvious from the code.
 
 ## Architecture Notes
 
@@ -379,8 +377,7 @@ missing permission rather than the gate (personal-infra G46).
 
 The function holds no state. Data is in Aurora DSQL, backed up daily by AWS Backup with 35 days kept; logs go to the
 CloudWatch group `/kenesparta/blog` through the function's `logging_config`. Database administration is
-`make dsql/connect DB=blog` in personal-infra: an admin `psql` with an IAM token. Until personal-infra's N9 the old
-host serves the public name, and its description is in that repository's worktree of `pre-account-migration`.
+`make dsql/connect DB=blog` in personal-infra: an admin `psql` with an IAM token.
 
 ### CI/CD Pipeline
 
