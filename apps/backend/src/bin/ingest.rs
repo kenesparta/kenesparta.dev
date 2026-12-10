@@ -13,7 +13,8 @@
 //! the only migrator. Typically run via `make blog/ingest` (local, sops
 //! exec-env) or `make blog/publish` (production, IAM — no secret at all).
 
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use backend::configuration::Configuration;
 use backend::{composition, migrations};
@@ -125,19 +126,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    let entries =
+        std::fs::read_dir(&dir).map_err(|e| format!("cannot read content dir `{dir}`: {e}"))?;
+    ingest(&dir, prune, entries.map(|entry| entry.map(|e| e.path()))).await
+}
+
+async fn ingest(
+    dir: &str,
+    prune: bool,
+    entries: impl IntoIterator<Item = io::Result<PathBuf>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // A partial inventory cannot establish that a post is absent (SEC-034).
+    let mut paths = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(|e| format!("cannot enumerate content dir `{dir}`: {e}"))?;
+        if path.extension().is_some_and(|ext| ext == "md") {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+
     let config = Configuration::from_env()?;
     let database = composition::connect(&config.database).await?;
     // The only migrator (backend::migrations): the web server never runs them.
     migrations::run(&database.pool).await?;
     tracing::info!("migrations applied");
     let container = composition::wire(database.pool);
-
-    let mut paths: Vec<_> = std::fs::read_dir(&dir)
-        .map_err(|e| format!("cannot read content dir `{dir}`: {e}"))?
-        .filter_map(|entry| entry.ok().map(|e| e.path()))
-        .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
-        .collect();
-    paths.sort();
 
     if paths.is_empty() {
         // Deliberately also skips --prune: an empty (or mistyped) content dir
@@ -170,4 +184,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::info!(upserted = slugs.len(), "done");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn partial_inventory_aborts_before_database_work() {
+        let entries = [
+            Ok(PathBuf::from("first.md")),
+            Err(io::Error::other("directory read failed")),
+        ];
+        let error = ingest("posts", true, entries)
+            .await
+            .expect_err("partial inventory must abort ingest");
+        assert_eq!(
+            error.to_string(),
+            "cannot enumerate content dir `posts`: directory read failed"
+        );
+    }
 }

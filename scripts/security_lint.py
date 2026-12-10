@@ -1,0 +1,153 @@
+"""Check the publishing Make recipes in a temporary directory with synthetic credentials."""
+
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD_SECRETS = (
+    "DATABASE_URL",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "ORIGIN_SECRET",
+    "ORIGIN_SECRET_PREVIOUS",
+    "SOPS_AGE_KEY",
+)
+STALE_DSQL = {
+    "DSQL_ENDPOINT": "ambient.invalid",
+    "DSQL_USER": "blog_owner",
+    "DSQL_SCHEMA": "blog",
+}
+
+
+def stub(path: Path, body: str) -> None:
+    path.write_text("#!/bin/sh\nset -eu\n" + body.strip() + "\n", encoding="utf-8")
+    path.chmod(0o700)
+
+
+def install_probes(work: Path) -> Path:
+    tools = work / "tools"
+    tools.mkdir()
+    (tools / "env").symlink_to("/usr/bin/env")
+    # Capture variable names only. The Make process gets a fresh environment
+    # and the tools below are the only commands on its PATH.
+    stub(tools / "cargo", r"""
+printf 'cargo\n' >> calls
+printf '%s\n' "$@" > cargo.args
+env | while IFS='=' read -r name value; do printf '%s\n' "$name"; done >> cargo.keys
+""")
+    # sops exec-env inherits the parent environment unless --pristine is used.
+    stub(tools / "sops", """
+[ "$1" = exec-env ]
+shift
+if [ "$1" = --pristine ]; then
+    shift
+    [ "$#" = 2 ]
+    # The local target must use the URL even if the file also defines DSQL.
+    exec /usr/bin/env -i DATABASE_URL=lint-from-file DSQL_ENDPOINT=file.invalid \
+        DSQL_USER=blog_owner DSQL_SCHEMA=blog /bin/sh -c "$2"
+fi
+[ "$#" = 2 ]
+export DATABASE_URL=lint-from-file
+exec /bin/sh -c "$2"
+""")
+    # Only the output lookup is simulated. Neither AWS nor Terraform state is used.
+    stub(tools / "terraform", """printf '%s\\n' '{"blog":"lint.invalid"}'""")
+    stub(tools / "jq", """read -r json && printf '%s\\n' lint.invalid""")
+    executable = work / "target/debug/ingest"
+    executable.parent.mkdir(parents=True)
+    stub(executable, r"""
+printf 'ingest\n' >> calls
+printf '%s\n' "$@" > ingest.args
+if [ "${DATABASE_URL:-}" = lint-from-file ]; then echo file-url; fi > ingest.db
+if [ -n "${DSQL_ENDPOINT:-}" ]; then echo dsql; fi >> ingest.db
+if [ "${DATABASE_URL+x}" ]; then echo url; fi >> ingest.db
+if [ "${DSQL_ENDPOINT:-}" = lint.invalid ] && [ "${DSQL_USER:-}" = blog_owner ] &&
+   [ "${DSQL_SCHEMA:-}" = blog ]; then echo publish-db; fi >> ingest.db
+""")
+    return tools
+
+
+def lines(path: Path) -> list[str]:
+    return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+
+def check_recipes(work: Path, make: str) -> list[str]:
+    tools = install_probes(work)
+    makefile = work / "Makefile"
+    shutil.copyfile(ROOT / "Makefile", makefile)
+    environment = {
+        **dict.fromkeys(BUILD_SECRETS, "lint-only"),
+        "PATH": str(tools),
+        "LC_ALL": "C",
+    }
+    findings = set()
+    cases = (
+        (None, {}), ("0", {}), ("false", {}), ("true", {}), ("0 1", {}), ("1", {}),
+        (None, STALE_DSQL), ("0", STALE_DSQL), ("1", STALE_DSQL),
+    )
+    for target in ("blog/ingest", "blog/publish"):
+        for prune, extra_env in cases:
+            scenario = f"PRUNE={prune or 'unset'}"
+            if extra_env:
+                scenario += ", inherited DSQL"
+            case = work / target / scenario
+            case.mkdir(parents=True)
+            (case / "target").symlink_to(work / "target", target_is_directory=True)
+            command = [
+                make, "-s", "-f", str(makefile), target,
+                "PUBLISH_PROFILE=lint", "PUBLISH_INFRA=unused",
+            ]
+            if prune is not None:
+                command.append(f"PRUNE={prune}")
+            result = subprocess.run(
+                command, cwd=case, env={**environment, **extra_env}, capture_output=True,
+            )
+            calls = lines(case / "calls")
+            label = f"{target} ({scenario})"
+            inherited = sorted(set(lines(case / "cargo.keys")).intersection(BUILD_SECRETS))
+            if inherited:
+                findings.add(f"SEC-033 {target} passes to Cargo: {', '.join(inherited)}")
+            # Refusing ambiguous selectors or unsupported flags before a write is safe.
+            if result.returncode and "ingest" not in calls and (extra_env or prune not in (None, "1")):
+                continue
+            if result.returncode or calls != ["cargo", "ingest"]:
+                findings.add(f"{label} did not build and then invoke the standalone ingest binary")
+                continue
+            args = lines(case / "cargo.args")
+            if "build" not in args or not {"--locked", "--frozen"}.intersection(args):
+                findings.add(f"SEC-001 {target} must compile ingest with a locked dependency graph")
+            actual = "--prune" in lines(case / "ingest.args")
+            if actual != (prune == "1"):
+                findings.add(f"SEC-034 {label} {'added' if actual else 'omitted'} --prune")
+            databases = set(lines(case / "ingest.db"))
+            if target == "blog/ingest" and databases != {"url", "file-url"}:
+                findings.add("SEC-035 blog/ingest must select the database URL from its SOPS file")
+            if target == "blog/publish" and databases != {"dsql", "publish-db"}:
+                findings.add(
+                    "SEC-035 blog/publish must select the configured blog cluster and owner "
+                    "with DATABASE_URL unset"
+                )
+    return sorted(findings)
+
+
+def main() -> int:
+    make = shutil.which("make")
+    if not make:
+        sys.exit("security lint requires GNU Make")
+    with tempfile.TemporaryDirectory(prefix="blog-security-") as directory:
+        findings = check_recipes(Path(directory), make)
+    for finding in findings:
+        print(finding, file=sys.stderr)
+    if findings:
+        return 1
+    print("Publishing security checks passed.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

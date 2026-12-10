@@ -123,15 +123,26 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.iter().zip(b).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
 }
 
+/// Present on a response only after verification with a configured origin secret.
+#[derive(Clone, Copy)]
+struct VerifiedOrigin;
+
+pub(crate) fn verified(response: &Response) -> bool {
+    response.extensions().get::<VerifiedOrigin>().is_some()
+}
+
 /// The middleware. A refused request gets an empty 403, and the access log
 /// records it like any other response.
 pub async fn check(State(gate): State<OriginGate>, request: Request, next: Next) -> Response {
     let presented = request.headers().get(HEADER).map(|v| v.as_bytes());
-    if gate.accepts(presented) {
-        next.run(request).await
-    } else {
-        StatusCode::FORBIDDEN.into_response()
+    if !gate.accepts(presented) {
+        return StatusCode::FORBIDDEN.into_response();
     }
+    let mut response = next.run(request).await;
+    if gate.accepted.is_some() {
+        response.extensions_mut().insert(VerifiedOrigin);
+    }
+    response
 }
 
 #[cfg(test)]
