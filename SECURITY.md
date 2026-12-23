@@ -2080,20 +2080,34 @@ it, so a published tag could be moved or deleted. Its pattern `v*` stops at a sl
 **Follow-ups.** An administrator's token can still edit the rulesets. With one maintainer no review is required. Don't
 require `cargo-audit` or `uv-audit`: their path filters skip most pull requests, which would then wait forever.
 
-### SEC-055 — A GitHub Pages site from 2025 is still published
+### SEC-055 — A GitHub Pages site from 2025 was still published
 
-**Severity:** Low · **Status:** Pending the owner's decision · **Where:** GitHub → Settings → Pages
+**Severity:** Low · **Status:** Fixed 2026-12-23 · **Where:** GitHub → Settings → Pages
 
-**Finding.** `v0.0.4` published the site to GitHub Pages on 2025-10-22, and that was its last deployment. The site and the
-`github-pages` environment are still active. No workflow updates them, and the page has none of the current headers or
-fixes. It has no custom domain and no path to AWS.
+**Finding.** `v0.0.4` published the site to GitHub Pages on 2025-10-22, and that was its last deployment. GitHub still
+listed the site and the `github-pages` environment as active. No workflow updated them, and what `v0.0.4` published had none
+of the current headers or fixes. It had no custom domain and no path to AWS.
 
-**Change.** None yet. Unpublishing the site and deleting the environment removes its deployment history from GitHub, which is
-why the last deployment is recorded here.
+**Record.** Read from the API on 2026-12-23, before anything was deleted:
+- Last deployment: id 3190983980, tag `v0.0.4`, commit `205c9fc8a2ebf835086bab8047086c61b239804c`, 2025-10-22 21:31 UTC,
+  successful, by the owner. Its workflow run (18730426690) is no longer on GitHub.
+- The environment held 27 deployments, from 2024-10-18 to that one, all by the owner. It had no secrets and no variables,
+  only two deployment policies (branch `main`, tags `v*.*.*`).
+- The API reported the site as built, but `https://kenesparta.github.io/kenesparta.dev/` already answered 404 on every
+  path tried.
+
+**Change.** On 2026-12-23 the owner asked for it (issue #68). The site was unpublished and the environment deleted, in that
+order.
+
+**Verification.** The API answers 404 for the site and lists no environment, and the repository reports `has_pages: false`.
+`https://kenesparta.dev/`, which CloudFront serves, still answers 200.
+
+**Follow-ups.** None. Right after the deletion the API still returned the 27 deployment records, with the last one marked
+inactive. They hold nothing private.
 
 ## Open findings
 
-**Pending on 2026-12-23:** SEC-055 waits for the owner's decision.
+**Pending on 2026-12-23:** none.
 
 SEC-026 closed with `v0.6.2`, and SEC-024 with SEC-028. Every finding of the 2026-08-23 audit
 (SEC-001 … SEC-012) plus SEC-013 … SEC-016 and SEC-018 … SEC-032 is Fixed above, and SEC-017 is
