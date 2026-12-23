@@ -49,18 +49,22 @@ def run(script: str, args: list[str], env: dict[str, str], files: dict[str, str]
             ["bash", str(ROOT / script), *args], cwd=work, env={"PATH": path, **env},
             capture_output=True, text=True, timeout=30,
         )
-        image = (work / "image").read_text(encoding="utf-8") if "image" in files else None
-        return result.returncode, result.stdout + result.stderr, image
+        image, output = (
+            (work / file).read_text(encoding="utf-8") if (work / file).exists() else None
+            for file in ("image", "output")
+        )
+        return result.returncode, result.stdout + result.stderr, image, output
 
 
-def deploy(*, page: str = STAMP, delay: int = 0, broken: str = "none"):
+def deploy(*args: str, page: str = STAMP, delay: int = 0, broken: str = "none", image: str = OLD):
     env = {"FUNCTION_NAME": "f", "IMAGE_URI": NEW, "SITE_URL": "https://site.invalid/",
-           "STAMP": STAMP, "NEW": NEW, "PAGE": page}
-    return run("deploy_lambda.sh", [], env, {"image": OLD, "delay": str(delay), "broken": broken})
+           "STAMP": STAMP, "NEW": NEW, "PAGE": page, "GITHUB_OUTPUT": "output"}
+    return run("deploy_lambda.sh", list(args), env, {"image": image, "delay": str(delay), "broken": broken})
 
 
-def verify(*, kind: str = "tag", target: str = COMMIT, reason: str = "valid", off_main: int = 0):
-    tag = {"object": {"sha": target}, "verification": {"verified": reason == "valid", "reason": reason}}
+def verify(*, kind: str = "tag", target: str = COMMIT, reason: str = "valid", off_main: int = 0,
+           signed_as: str = "v1.2.3"):
+    tag = {"tag": signed_as, "object": {"sha": target}, "verification": {"verified": reason == "valid", "reason": reason}}
     env = {"GITHUB_REPOSITORY": "o/r", "NOT_ON_MAIN": str(off_main), "TAG": json.dumps(tag),
            "REF": json.dumps({"object": {"type": kind, "sha": "c" * 40}})}
     return run("verify_release_tag.sh", ["v1.2.3", COMMIT], env, {})[:2]
@@ -68,8 +72,11 @@ def verify(*, kind: str = "tag", target: str = COMMIT, reason: str = "valid", of
 
 def main() -> int:
     failures = []
+    cases = 0
 
     def check(name: str, passed: bool, output: str) -> None:
+        nonlocal cases
+        cases += 1
         if not passed:
             failures.append(f"{name}\n{output}")
 
@@ -81,16 +88,24 @@ def main() -> int:
         ("an image that Lambda refuses changes nothing", {"broken": NEW}, 1, OLD),
         ("a failed restore is reported", {"delay": 99, "broken": OLD}, 1, NEW),
     ):
-        rc, output, now = deploy(**args)
-        check(name, (rc, now) == (code, image) and "leaked" not in output, output)
-        if args.get("broken") == OLD:
-            check(name, "do it by hand" in output, output)
+        rc, output, now, saved = deploy(**args)
+        check(name, (rc, now, saved) == (code, image, f"previous={OLD}\n") and "leaked" not in output
+              and ("do it by hand" in output) == (args.get("broken") == OLD), output)
+
+    # What the workflow runs after the deploy step was cancelled halfway.
+    for name, args, code, image in (
+        ("a cancelled release goes back to the old image", {}, 0, OLD),
+        ("a cancelled release that cannot go back is reported", {"broken": OLD}, 1, NEW),
+    ):
+        rc, output, now, _ = deploy("restore", OLD, image=NEW, **args)
+        check(name, (rc, now) == (code, image) and ("do it by hand" in output) == bool(rc), output)
 
     for name, args, code in (
         ("an annotated, signed tag on main passes", {}, 0),
         ("a lightweight tag is refused", {"kind": "commit"}, 1),
         ("an unsigned tag is refused", {"reason": "unsigned"}, 1),
         ("a tag for another commit is refused", {"target": "f" * 40}, 1),
+        ("a tag signed as another version is refused", {"signed_as": "v9.9.9"}, 1),
         ("a commit that is not on main is refused", {"off_main": 1}, 1),
     ):
         rc, output = verify(**args)
@@ -98,7 +113,7 @@ def main() -> int:
 
     for failure in failures:
         print(f"FAILED: {failure}", file=sys.stderr)
-    print(f"Release scripts: {11 - len(failures)} of 11 cases passed.")
+    print(f"Release scripts: {cases - len(failures)} of {cases} cases passed.")
     return bool(failures)
 
 

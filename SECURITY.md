@@ -1954,11 +1954,11 @@ packages and none of the Rust crates. `v0.6.1` was built while the audit on `mai
 was set for the whole workflow, so any job added later could have asked for the production token.
 
 **Change.** Two jobs without AWS access run first. `verify-tag` requires an active tag ruleset, an annotated tag that points
-at this commit, a signature that GitHub verifies, and a commit on `main`. `checks` calls the `working-tree` job of
+at this commit and was signed under this name, a signature that GitHub verifies, and a commit on `main`. `checks` calls the `working-tree` job of
 SEC-039, `cargo audit` included. Only `build-push` has `id-token: write`, and only after both. No checkout keeps its
 credentials.
 
-**Verification.** `make check/release` runs the script on five cases with a stand-in for GitHub. Against the real tags it
+**Verification.** `make check/release` runs the script on six cases with a stand-in for GitHub. Against the real tags it
 accepts `v0.5.0`, `v0.6.2` and `v0.6.3`, and refuses the unsigned `v0.4.3` and a commit that is not on `main`.
 
 **Follow-ups.** A tag brings its own workflow file, so this stops mistakes and not an attacker who can create tags. The
@@ -1973,15 +1973,18 @@ release anyway, add `[yanked] enabled = false` to `.cargo/audit.toml` with an en
 **Finding.** The deploy compared configuration values and moved `latest`. The server exits at startup when its
 configuration, its secret or the database connection is missing, and no step or alarm would have noticed.
 
-**Change.** After the update, the script waits up to two minutes for the home page to show the tag and commit of this
-release (SEC-017). CloudFront keeps an origin error for ten seconds, so the attempts are spread out. If the stamp does
+**Change.** After the update, the script waits two minutes, or five when the site hangs, for the home page to show the tag
+and commit of this release (SEC-017). CloudFront keeps an origin error for ten seconds, so the attempts are spread out. If the stamp does
 not appear, the function goes back to the image it ran before, the run fails and `latest` stays. The script reads only
-the image URI, because the function's full configuration contains `ORIGIN_SECRET`.
+the image URI, because the function's full configuration contains `ORIGIN_SECRET`. A second step puts the image back when
+the run is cancelled while the script works.
 
-**Verification.** `make check/release` runs six cases with stand-ins for AWS and the site, among them a cached error, the
-page of another release, a site that never answers and a restore that fails. Without the restore, three of them fail.
+**Verification.** `make check/release` runs eight cases with stand-ins for AWS and the site, among them a cached error, the
+page of another release, a site that never answers and a restore that fails. Without the restore, three of them fail. With
+the same stand-ins, stopping the script while it polled left the new image, and the second step put the old one back.
 
-**Follow-ups.** The previous image has to work with the new schema, because `make blog/publish` runs before the tag. After
+**Follow-ups.** If the runner itself is lost during the check, nobody restores the image: do it by hand before the next
+release, which would otherwise take the broken image as its previous one. The previous image has to work with the new schema, because `make blog/publish` runs before the tag. After
 a rollback the version number is spent, since ECR's version tags are immutable. Release the fix as the next one.
 
 ### SEC-051 — Rotating the secret files kept the old data key

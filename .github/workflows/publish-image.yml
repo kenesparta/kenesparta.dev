@@ -10,15 +10,16 @@
 # release that needs them (SECURITY.md SEC-025).
 #
 # AWS access is an OIDC role, `github-actions-ecr-push-kenespartadev`, whose
-# trust accepts only this repository's refs/tags/v* and whose policy can push
-# to that one ECR repository and update that one function, nothing else. No long-lived AWS key exists:
+# trust accepts only this repository's refs/tags/v*. Its policy can push to that
+# one ECR repository, update the code of that one function and read the
+# function's configuration, ORIGIN_SECRET included. No long-lived AWS key exists:
 # the only repository secret is the role's ARN (AWS_ECR_PUSH_ROLE_ARN). The
 # registry host comes from amazon-ecr-login's `registry` output, so the
 # account id is never written into this repo. No Terraform runs here.
 #
-# Publish a version (signed, annotated — the repo sets tag.gpgSign, and a tag
-# ruleset guards v*; SECURITY.md SEC-008):
-#   git tag v1.0.0 -m v1.0.0 && git push origin v1.0.0
+# Publish a version. `-s` signs even in a clone that does not set tag.gpgSign,
+# and tag rulesets guard v* (SECURITY.md SEC-008, SEC-054):
+#   git tag -s v1.0.0 -m v1.0.0 && git push origin v1.0.0
 
 # Actions are pinned to full commit SHAs, never to tags (SECURITY.md SEC-003):
 # a tag can be moved to a malicious commit by whoever controls the action's
@@ -177,11 +178,22 @@ jobs:
       # image back when it does not (SEC-048). That image has to work with the
       # schema of this release, since `make blog/publish` ran before the tag.
       - name: Deploy to Lambda and check the site
+        id: deploy
         env:
           FUNCTION_NAME: blog
           IMAGE_URI: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}@${{ steps.build.outputs.digest }}
           SITE_URL: https://kenesparta.dev/
-        run: STAMP="$GITHUB_REF_NAME · build ${GITHUB_SHA:0:7}" scripts/deploy_lambda.sh
+        # `exec`, so that cancelling the run stops the script and not only its shell.
+        run: STAMP="$GITHUB_REF_NAME · build ${GITHUB_SHA:0:7}" exec scripts/deploy_lambda.sh
+
+      # The script restores by itself unless it was stopped. Repeating a restore
+      # does no harm. Before `latest` moves, so a fault there undoes no release.
+      - name: Go back to the previous image
+        if: always() && steps.deploy.outcome != 'success' && steps.deploy.outputs.previous != ''
+        env:
+          FUNCTION_NAME: blog
+          PREVIOUS: ${{ steps.deploy.outputs.previous }}
+        run: scripts/deploy_lambda.sh restore "$PREVIOUS"
 
       # `latest` moves last, once the site serves the scanned digest: a
       # recreated function starts from it (personal-infra G48), so an image the
