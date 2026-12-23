@@ -11,7 +11,7 @@ FROM rust:1.100-alpine3.24@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb0
 
 FROM toolchain AS site-builder
 
-# AWS-LC and ring (rustls) compile C; curl fetches the cargo-leptos installer.
+# AWS-LC (rustls) compiles C; curl fetches the two pinned build tools below.
 RUN apk add --no-cache cmake curl g++ make
 RUN rustup target add wasm32-unknown-unknown
 # cargo-leptos 0.2.46 bundles the wasm-bindgen CLI 0.2.104, which MUST match the
@@ -25,6 +25,21 @@ RUN curl --proto '=https' --tlsv1.2 -fsSL -o /tmp/cargo-leptos-installer.sh \
  && echo "d12461e2fd1be38e43dcf4b6ba43abf3f8ddf2689c06c2b0aa8bf499c0b796ee  /tmp/cargo-leptos-installer.sh" | sha256sum -c - \
  && sh /tmp/cargo-leptos-installer.sh \
  && rm /tmp/cargo-leptos-installer.sh
+# cargo-leptos runs the wasm-opt it finds on the PATH. With none there it
+# downloads one, checks no hash and runs it as root before the server compiles
+# (SECURITY.md SEC-040). This is the version that cargo-leptos 0.2.46 asks for;
+# move it and both hashes together with cargo-leptos.
+RUN case "$(uname -m)" in \
+      x86_64) sha256=e959f2170af4c20c552e9de3a0253704d6a9d2766e8fdb88e4d6ac4bae9388fe ;; \
+      aarch64) sha256=4b6bd61ba6cd3b18c993b4657d93426c782f9b91b74be0d38018cd8be1319376 ;; \
+      *) echo "no pinned wasm-opt for $(uname -m)" >&2; exit 1 ;; \
+    esac \
+ && archive="binaryen-version_123-$(uname -m)-linux.tar.gz" \
+ && curl --proto '=https' --tlsv1.2 -fsSL -o "/tmp/$archive" \
+      "https://github.com/WebAssembly/binaryen/releases/download/version_123/$archive" \
+ && echo "$sha256  /tmp/$archive" | sha256sum -c - \
+ && tar -xzf "/tmp/$archive" -C /usr/local --strip-components=1 binaryen-version_123/bin/wasm-opt \
+ && rm "/tmp/$archive"
 WORKDIR /app
 
 # Whole workspace: the Leptos app (apps/backend) depends on the Bounded
@@ -52,15 +67,17 @@ ARG APP_BUILD
 # Rust links musl statically by default. -crt-static links it dynamically, as
 # budget does, so the C library that runs is the musl package the scan sees in
 # the runtime's apk database. It is set for the two musl triples only, so the
-# wasm build is untouched; the last line fails the build if the server came
-# out linked any other way.
+# wasm build is untouched; the readelf line fails the build if the server came
+# out linked any other way. The last line fails it if cargo-leptos downloaded a
+# tool of its own, which nothing would have verified (SEC-040).
 ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=-crt-static" \
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=-crt-static"
 RUN cat apps/backend/style/parts/*.css > apps/backend/style/main.css \
  && cd apps/backend \
  && LEPTOS_HASH_FILES=true LEPTOS_HASH_FILE_NAME=/app/target/release/hash.txt \
     cargo leptos build --release --precompress \
- && readelf -lW /app/target/release/backend | grep -Fq '/lib/ld-musl-'
+ && readelf -lW /app/target/release/backend | grep -Fq '/lib/ld-musl-' \
+ && ! find /root/.cache/cargo-leptos -mindepth 1 -maxdepth 1 -type d | grep .
 
 # What the runtime needs, installed into an empty root from the signed
 # repositories of the pinned image: the distribution's id, the CA bundle

@@ -1838,6 +1838,27 @@ get as far as the database selection.
 **Follow-ups.** The writes are not one transaction. A database error halfway still leaves part of the posts stored, and
 running the command again repairs it.
 
+### SEC-040 — The release build ran a `wasm-opt` that nothing verified
+
+**Severity:** Medium · **Status:** Fixed in code 2026-12-23 · **Where:** `Dockerfile`
+
+**Finding.** SEC-006 and SEC-014 extend the chain of custody to the cargo-leptos binary. cargo-leptos 0.2.46 then looks
+for `wasm-opt` on the PATH and, when there is none, downloads it from a Binaryen release, checks no hash and runs it as
+root. That happens before the server is compiled in the same step, as the `v0.6.3` log shows, so a replaced download
+could change the binary that is published. GitHub reports that release as mutable and records no digest for its files.
+
+**Change.** The builder installs `wasm-opt` from the same version of Binaryen, checked against a sha256 for each
+architecture, before the application is copied in. cargo-leptos uses it because it is on the PATH. The last line of the
+build fails if cargo-leptos downloaded a tool of its own. The version does not change, so neither does the bundle.
+
+**Verification.** The tool stage builds for amd64 and arm64 and reports version 123. One changed digit in the hash stops
+the build at `sha256sum`. The hashes match the files published beside each archive. The full image build is recorded in
+SEC-046.
+
+**Follow-ups.** `make leptos/build` and `cargo leptos build --release` on a workstation still download it once and keep
+it in the user's cache. Install Binaryen first to avoid that. Dependabot cannot bump these hashes: move them with
+cargo-leptos.
+
 ## Open findings
 
 SEC-026 closed with `v0.6.2`, and SEC-024 with SEC-028. Every finding of the 2026-08-23 audit
