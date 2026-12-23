@@ -117,7 +117,7 @@ dependency for an advisory — and read it before changing any of those.
 │   ├── workflows/         # working-tree.yml (every PR), publish-image.yml (release), audit.yml (advisories)
 │   ├── working-tree/      # guard.py (branch, title, commit grammar) + check.sh, security.sh
 │   └── CODEOWNERS · BRANCH_TEMPLATE.md · issue and pull request templates
-├── scripts/               # security_lint.py (SEC-033..035), the release scripts (SEC-047, SEC-048) and their test
+├── scripts/               # security_lint.py (SEC-033..035, SEC-052), the release scripts (SEC-047, SEC-048) and their test
 └── Makefile               # Build shortcuts (incl. secrets* and blog/* targets)
 ```
 
@@ -147,7 +147,7 @@ requires `DATABASE_URL` (no default — it fails fast without it).
 make secrets              # edit secrets/dev.enc.env in $EDITOR
 make secrets-prod         # edit secrets/prod.enc.env
 make secrets-view ENV=prod
-make secrets-rotate       # after changing recipients in .sops.yaml
+make secrets-rotate       # after changing recipients in .sops.yaml: new recipients and a new data key (SEC-051)
 ```
 The age private key lives at `~/.config/sops/age/keys.txt` (never in the repo);
 the Makefile exports `SOPS_AGE_KEY_FILE` because sops' macOS default path differs.

@@ -55,10 +55,14 @@ secrets-prod:
 secrets-view:
 	@sops -d $(SECRETS)
 
-## secrets-rotate: re-cifra el data key para los destinatarios actuales de .sops.yaml
-##                 (tras añadir/quitar una public key age)
+## secrets-rotate: destinatarios de .sops.yaml y data key nuevos (tras añadir/quitar una public key age)
+# `updatekeys` alone keeps the data key, so a removed recipient that saved it
+# could still read later versions (SEC-051). If a key was compromised, change
+# the secret values too: the history of this repository is public.
 secrets-rotate:
-	@sops updatekeys secrets/dev.enc.env secrets/prod.enc.env
+	@for file in secrets/dev.enc.env secrets/prod.enc.env; do \
+	  sops updatekeys "$$file" && sops rotate --in-place "$$file" || exit 1; \
+	done
 
 # SEC-001/033: dependencies compile before runtime credentials are supplied.
 # Start with an empty environment and forward only toolchain and build paths.

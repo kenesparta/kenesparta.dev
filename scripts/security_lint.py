@@ -1,4 +1,4 @@
-"""Check the publishing Make recipes in a temporary directory with synthetic credentials."""
+"""Check the publishing Make recipes with synthetic credentials, and that no plaintext secret can be committed."""
 
 import shutil
 import subprocess
@@ -151,17 +151,40 @@ def check_recipes(work: Path, make: str) -> list[str]:
     return sorted(findings)
 
 
+def check_secret_files() -> list[str]:
+    """SEC-052: plaintext stays out of the repository, and the encrypted files stay in it."""
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+
+    findings = []
+    for path in (
+        ".env", ".env.local", "apps/backend/.env", "secrets/prod.env", "secrets/prod.env.bak",
+        "secrets/dev.dec.env", "secrets/keys.txt", "keys.txt", "deploy.pem",
+    ):
+        if git("check-ignore", "-q", "--no-index", path).returncode:
+            findings.append(f"SEC-052 .gitignore would let {path} be committed")
+    tracked = git("ls-files", "secrets").stdout.split()
+    if not tracked:
+        findings.append("SEC-052 no encrypted file is tracked under secrets/")
+    for path in tracked:
+        for line in lines(ROOT / path):
+            name, _, value = line.partition("=")
+            if line and not name.startswith("sops_") and not value.startswith("ENC["):
+                findings.append(f"SEC-052 {path} holds {name[:40]} in plaintext")
+    return findings
+
+
 def main() -> int:
     make = shutil.which("make")
     if not make:
         sys.exit("security lint requires GNU Make")
     with tempfile.TemporaryDirectory(prefix="blog-security-") as directory:
-        findings = check_recipes(Path(directory), make)
+        findings = check_recipes(Path(directory), make) + check_secret_files()
     for finding in findings:
         print(finding, file=sys.stderr)
     if findings:
         return 1
-    print("Publishing security checks passed.")
+    print("Publishing and secret file checks passed.")
     return 0
 
 
