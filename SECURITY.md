@@ -1782,6 +1782,28 @@ affected. `build_app` now lists them once per process, and 100 runs passed.
 
 **Follow-ups.** The Lambda and CloudWatch side of the cost was not measured.
 
+### SEC-043 — A URL that is not UTF-8 panicked its request
+
+**Severity:** Low · **Status:** Fixed in code 2026-12-23 · **Where:** `apps/backend/src/http.rs`
+
+**Finding.** `leptos_router` 0.8.10 unwraps the UTF-8 decoding of route parameters and query values. A URL that decodes
+to anything else panicked its request task. The client got no response, and neither the access log nor the trace layer
+recorded the request. Only that request failed: the Lambda Web Adapter reported an invocation error, and the server and
+the requests around it carried on.
+
+**Change.** A middleware answers 400 when the path or the query does not decode to UTF-8. It decodes twice, as the
+router does with these values, so doubly encoded forms are refused too. Behind it, `CatchPanicLayer` turns any other
+panic in a handler into an empty 500 that carries the security headers and reaches both logs. The server's release
+profile unwinds, which the layer needs. The access log now uses the `percent-encoding` crate, already in the lock, in
+place of its own decoder.
+
+**Verification.** The tests failed on the previous code. Nine URLs in single and double encoding answer 400 with the
+security headers and an empty body. Valid UTF-8, a literal percent sign and a triple encoding are served as before. A
+handler that panics answers 500.
+
+**Follow-ups.** `leptos_router` 0.8.13 fixes the decoding but does not resolve with the pinned `wasm-bindgen`. When it
+does, remove the 400 middleware, which also refuses a harmless `?q=50%25ab`. Keep `CatchPanicLayer`.
+
 ## Open findings
 
 SEC-026 closed with `v0.6.2`, and SEC-024 with SEC-028. Every finding of the 2026-08-23 audit

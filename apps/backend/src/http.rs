@@ -4,13 +4,18 @@
 use axum::Router;
 use axum::extract::{FromRef, Request, State};
 use axum::handler::Handler;
-use axum::response::IntoResponse;
+use axum::http::StatusCode;
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
 use leptos::prelude::LeptosOptions;
 use leptos_axum::{AxumRouteListing, LeptosRoutes, generate_route_list};
+use percent_encoding::percent_decode_str;
+use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::compression::CompressionLayer;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
 
+use std::any::Any;
 use std::sync::{Arc, LazyLock};
 
 use crate::app::{App, shell};
@@ -32,6 +37,36 @@ pub struct ServerState {
     pub container: Container,
     pub origin_gate: OriginGate,
     pub db_refresh: Option<Arc<Refresher>>,
+}
+
+/// Turns a panic in a handler into an empty 500 (SECURITY.md SEC-043). Without
+/// it the connection closes with no response and no access-log event. It needs
+/// unwinding: never set `panic = "abort"` in the server's profile.
+fn catch_panics() -> CatchPanicLayer<fn(Box<dyn Any + Send>) -> Response> {
+    // The panic hook has already written the message and its location.
+    CatchPanicLayer::custom(|_| {
+        tracing::error!("a request handler panicked");
+        StatusCode::INTERNAL_SERVER_ERROR.into_response()
+    })
+}
+
+/// Answers 400 to a URL that does not decode to UTF-8 (SECURITY.md SEC-043).
+///
+/// The locked `leptos_router` unwraps that decoding and applies it twice to
+/// route parameters and query values, so both rounds are checked here. Remove
+/// this once `leptos_router` 0.8.13 or later resolves: it handles these URLs,
+/// and this check also refuses a harmless `?q=50%25ab`.
+async fn refuse_undecodable_url(request: Request, next: Next) -> Response {
+    let decodes = |raw: &str| {
+        percent_decode_str(raw)
+            .decode_utf8()
+            .is_ok_and(|once| percent_decode_str(&once).decode_utf8().is_ok())
+    };
+    let uri = request.uri();
+    if !decodes(uri.path()) || !uri.query().is_none_or(decodes) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    next.run(request).await
 }
 
 /// Handle Leptos server functions with the `Container` available in the
@@ -115,6 +150,11 @@ pub fn build_app(state: ServerState) -> Router {
         // error handler and the data resource panics the worker — a crafted
         // URL must not take a thread down.
         .layer(axum::middleware::from_fn(seo::redirect_trailing_slash))
+        // Before the redirect too, which would otherwise repeat the bad URL.
+        .layer(axum::middleware::from_fn(refuse_undecodable_url))
+        // Outside everything that can panic and inside the headers and the
+        // logs, so the 500 carries the first and reaches the second.
+        .layer(catch_panics())
         // Out here rather than on the router, because `leptos_routes` registers
         // the server functions on routes of its own.
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
@@ -144,13 +184,14 @@ pub fn build_app(state: ServerState) -> Router {
 mod tests {
     use std::time::Duration;
 
+    use axum::Router;
     use axum::body::Body;
     use axum::http::{HeaderMap, Request, StatusCode};
     use leptos::prelude::LeptosOptions;
     use sqlx::postgres::PgPoolOptions;
     use tower::ServiceExt;
 
-    use super::{ServerState, build_app};
+    use super::{ServerState, build_app, catch_panics};
     use crate::composition::wire;
     use crate::security::CSP_HEADER;
 
@@ -274,6 +315,50 @@ mod tests {
                 assert_eq!(response.status(), StatusCode::NOT_FOUND);
             }
         }
+    }
+
+    // SEC-043: the locked leptos_router panics on every one of these. The
+    // doubly encoded forms matter because it decodes route values twice.
+    #[tokio::test]
+    async fn a_url_that_does_not_decode_to_utf8_is_a_bad_request() {
+        for path in [
+            "/blog/%FF",
+            "/blog/%25FF",
+            "/blog/%25%FF",
+            "/blog/caf%E9",
+            "/blog/%FF/",
+            "/blog/%FF.md",
+            "/?x=%25FF",
+            "/about?a=1&q=%E9",
+            "/no-such-page?x=%FF",
+        ] {
+            let (status, headers, body) = get(path).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+            assert_static_headers(&headers);
+            assert!(body.is_empty(), "{path}");
+        }
+        for path in ["/about?q=caf%C3%A9", "/about?q=100%25", "/about?q=5%2"] {
+            assert_eq!(get(path).await.0, StatusCode::OK, "{path}");
+        }
+        assert_eq!(get("/blog/%2525FF").await.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_panicking_handler_answers_an_empty_500() {
+        let app = Router::new()
+            .route("/", axum::routing::get(panicking))
+            .layer(catch_panics())
+            .layer(axum::middleware::from_fn(crate::security::headers));
+        let request = Request::get("/").body(Body::empty()).expect("request");
+        let response = app.oneshot(request).await.expect("router");
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_static_headers(response.headers());
+        let body = axum::body::to_bytes(response.into_body(), 1024).await;
+        assert!(body.expect("body").is_empty());
+    }
+
+    async fn panicking() {
+        panic!("a handler panicked, as this test asks");
     }
 
     // SEC-042: JSON writes a control character as six bytes, so an unbounded

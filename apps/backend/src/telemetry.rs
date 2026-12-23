@@ -110,28 +110,9 @@ fn header(headers: &HeaderMap, name: &str) -> String {
 }
 
 fn percent_decode(raw: &str) -> String {
-    let mut bytes = Vec::with_capacity(raw.len());
-    let mut rest = raw.bytes();
-    while let Some(byte) = rest.next() {
-        if byte != b'%' {
-            bytes.push(byte);
-            continue;
-        }
-        // A '%' not followed by two hex digits is kept verbatim: header
-        // values are not guaranteed to be well-formed encodings.
-        let pair = [rest.next(), rest.next()];
-        match pair {
-            [Some(hi), Some(lo)] => {
-                match (char::from(hi).to_digit(16), char::from(lo).to_digit(16)) {
-                    (Some(hi), Some(lo)) => bytes.push((hi * 16 + lo) as u8),
-                    _ => bytes.extend([b'%', hi, lo]),
-                }
-            }
-            [Some(hi), None] => bytes.extend([b'%', hi]),
-            _ => bytes.push(b'%'),
-        }
-    }
-    String::from_utf8_lossy(&bytes).into_owned()
+    percent_encoding::percent_decode_str(raw)
+        .decode_utf8_lossy()
+        .into_owned()
 }
 
 #[cfg(test)]
