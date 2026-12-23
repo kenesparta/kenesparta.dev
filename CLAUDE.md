@@ -117,7 +117,7 @@ dependency for an advisory — and read it before changing any of those.
 │   ├── workflows/         # working-tree.yml (every PR), publish-image.yml (release), audit.yml (advisories)
 │   ├── working-tree/      # guard.py (branch, title, commit grammar) + check.sh, security.sh
 │   └── CODEOWNERS · BRANCH_TEMPLATE.md · issue and pull request templates
-├── scripts/               # security_lint.py: the publishing safeguards (SEC-033..035)
+├── scripts/               # security_lint.py (SEC-033..035), the release scripts (SEC-047, SEC-048) and their test
 └── Makefile               # Build shortcuts (incl. secrets* and blog/* targets)
 ```
 
@@ -414,14 +414,27 @@ GitHub tag ruleset (`protect-release-tags`) restricts creating/moving/deleting
 controls are the release gate — and, because the push role trusts only
 `refs/tags/v*`, the gate on CI's AWS access too.
 
-The workflow builds the image and pushes `<registry>/kenespartadev:vX.Y.Z` + `:latest` to the private ECR repository. It
-authenticates by assuming `github-actions-ecr-push-kenespartadev` over GitHub OIDC — trusted only from this repo's
-`refs/tags/v*`, allowed to push to that one repository and nothing else — so there is no stored AWS key; the only
-repository secret is the role's ARN, `AWS_ECR_PUSH_ROLE_ARN` (set from `make output NAME=ecr_push_role_arns` in
-personal-infra — the new account's role since its N5). The registry host is `amazon-ecr-login`'s `registry` output,
-never a literal in this repo. No Terraform runs here. The build pushes a single manifest (`provenance: false`, since
-Lambda refuses an index — personal-infra G49), and the "Deploy to Lambda" step points the function at the pushed
-digest and waits; a function never pulls by itself (G48). `audit.yml` runs dependency audits.
+The workflow has three jobs (SEC-047, SEC-048):
+
+1. `verify-tag` refuses a tag that no ruleset protects, that is not annotated and signed, or whose commit is not on
+   `main`. `checks` runs the `working-tree` job, `cargo audit` included, on that commit. Neither has AWS access.
+2. `build-push` runs after both. It builds the image, pushes `<registry>/kenespartadev:vX.Y.Z` to the private ECR
+   repository and stops if ECR's scan finds anything critical or high. `scripts/deploy_lambda.sh` then points the
+   function at the pushed digest and waits for the home page to show this release's stamp. If it does not, the script
+   restores the previous image and the run fails. `latest` moves only after that.
+
+A rolled-back version number is spent, because ECR's version tags are immutable: release the fix as the next one. The
+previous image has to work with the new schema, since `make blog/publish` runs before the tag. `make check/release`
+tests both scripts against stand-ins.
+
+`build-push` assumes `github-actions-ecr-push-kenespartadev` over GitHub OIDC — trusted only from this repo's
+`refs/tags/v*`, allowed to push to that one repository and to update the code of that one function — so there is no
+stored AWS key; the only repository secret is the role's ARN, `AWS_ECR_PUSH_ROLE_ARN` (set from `make output
+NAME=ecr_push_role_arns` in personal-infra). Do not add an `environment:` to that job: it changes the OIDC subject and
+the role refuses it. The registry host is `amazon-ecr-login`'s `registry` output, never a literal in this repo, and the
+account id is masked in the log (SEC-049). No Terraform runs here. The build pushes a single manifest
+(`provenance: false`, since Lambda refuses an index — personal-infra G49); a function never pulls by itself (G48).
+BuildKit is pinned by digest in the workflow (SEC-041) and moved by hand. `audit.yml` runs dependency audits.
 
 **No build cache, deliberately.** The workflow carried `cache-from`/`cache-to: type=gha` until it was measured on
 the v0.4.1 run: ~205s per build (40% of an 8m29s run, 87.5s of it just "preparing build cache for export") spent

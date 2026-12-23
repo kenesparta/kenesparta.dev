@@ -107,10 +107,10 @@ blog/publish: blog/build
 	AWS_PROFILE='$(PUBLISH_PROFILE)' DSQL_ENDPOINT="$$endpoint" DSQL_USER=blog_owner DSQL_SCHEMA=blog \
 	  env -u DATABASE_URL "$(INGEST_BIN)" content/posts $(ingest_prune)
 
-.PHONY: check check/lock check/format check/lint check/test check/wasm security security/lint
+.PHONY: check check/lock check/format check/lint check/test check/wasm check/release security security/lint
 # What CI runs through .github/working-tree/ (SEC-039). The parts do not depend
 # on each other, so each can run alone with its own CARGO_TARGET_DIR.
-check: check/lock check/format check/lint check/test check/wasm ## Run every code check
+check: check/lock check/format check/release check/lint check/test check/wasm ## Run every code check
 
 check/lock: ## Fail when Cargo.lock does not match the manifests
 	cargo metadata --locked --format-version 1 > /dev/null
@@ -127,6 +127,9 @@ check/test:
 
 check/wasm:
 	cargo check --locked -p backend --features hydrate --target wasm32-unknown-unknown
+
+check/release: ## Run the release scripts against stand-ins for AWS, GitHub and the site
+	python3 scripts/release_test.py
 
 security: security/lint ## Audit the locked crates and check the publish safeguards
 	cargo audit --deny yanked --deny unsound
