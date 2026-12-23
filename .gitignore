@@ -8,9 +8,10 @@
 # encrypted files may be committed; dotenv files and keys nowhere.
 # `make security/lint` checks these rules.
 secrets/*
-!secrets/*.enc.env
-.env
+*.env
 .env.*
+.envrc
+!secrets/*.enc.env
 !.env.example
 keys.txt
 *.pem

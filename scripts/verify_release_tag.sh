@@ -21,6 +21,8 @@ ref="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag")"
 [ "$(jq -r .object.type <<< "$ref")" = tag ] || refuse "it is not an annotated tag"
 object="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$(jq -r .object.sha <<< "$ref")")"
 [ "$(jq -r .object.sha <<< "$object")" = "$commit" ] || refuse "it does not point at $commit"
+# The signature covers this name. The ref that carries it can have another one.
+[ "$(jq -r .tag <<< "$object")" = "$tag" ] || refuse "it was signed as another version"
 [ "$(jq -r '"\(.verification.verified) \(.verification.reason)"' <<< "$object")" = "true valid" ] ||
   refuse "GitHub does not verify its signature ($(jq -r .verification.reason <<< "$object"))"
 echo "$tag is annotated, signed and on main"

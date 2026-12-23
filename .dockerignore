@@ -6,8 +6,9 @@ node_modules/
 secrets/
 .claude/
 .gitignore
-**/.env
+**/*.env
 **/.env.*
+**/.envrc
 *.md
 apps/backend/end2end/
 tf/
@@ -19,3 +20,5 @@ docker-compose*
 
 # Keys and certificates never enter the context (personal-infra SEC-11).
 **/*.pem
+**/*.key
+**/keys.txt

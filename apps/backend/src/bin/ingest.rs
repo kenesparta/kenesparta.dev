@@ -132,14 +132,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let entries =
         std::fs::read_dir(&dir).map_err(|e| format!("cannot read content dir `{dir}`: {e}"))?;
-    ingest(&dir, prune, entries.map(|entry| entry.map(|e| e.path()))).await
+    // Read and check every post before the database is even selected: a mistake
+    // in one file must not leave the others published (SEC-045).
+    let posts = read_posts(&dir, entries.map(|entry| entry.map(|e| e.path())))?;
+    store(&dir, prune, posts).await
 }
 
-async fn ingest(
+/// Reads and checks every post. It never looks at the database configuration,
+/// so its tests cannot write anywhere, whatever the environment holds.
+fn read_posts(
     dir: &str,
-    prune: bool,
     entries: impl IntoIterator<Item = io::Result<PathBuf>>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<Vec<UpsertPostCommand>, Box<dyn std::error::Error>> {
     // A partial inventory cannot establish that a post is absent (SEC-034).
     let mut paths = Vec::new();
     for entry in entries {
@@ -150,8 +154,6 @@ async fn ingest(
     }
     paths.sort();
 
-    // Read and check every post before the database is even selected: a mistake
-    // in one file must not leave the others published (SEC-045).
     let mut posts: Vec<UpsertPostCommand> = Vec::with_capacity(paths.len());
     for path in &paths {
         let post = parse_post(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -167,7 +169,15 @@ async fn ingest(
         }
         posts.push(post);
     }
+    Ok(posts)
+}
 
+/// Applies the pending migrations and writes the posts.
+async fn store(
+    dir: &str,
+    prune: bool,
+    posts: Vec<UpsertPostCommand>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let config = Configuration::from_env()?;
     let database = composition::connect(&config.database).await?;
     // The only migrator (backend::migrations): the web server never runs them.
@@ -214,9 +224,8 @@ mod tests {
 
     use super::*;
 
-    /// Runs ingest over `files` (name, extra frontmatter) with no database
-    /// configured, so reaching the database is an error of its own.
-    async fn ingest_error(files: &[(&str, &str)]) -> String {
+    /// Reads `files` (name, extra frontmatter) and returns the slugs or the error.
+    fn read(files: &[(&str, &str)]) -> Result<Vec<String>, String> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("ingest-{}-{n}", std::process::id()));
@@ -226,53 +235,52 @@ mod tests {
             std::fs::write(dir.join(name), post).expect("post");
         }
         let entries = files.iter().map(|(name, _)| Ok(dir.join(name)));
-        let error = ingest("posts", false, entries)
-            .await
-            .expect_err("no database is configured");
+        let posts = read_posts("posts", entries);
         std::fs::remove_dir_all(&dir).expect("clean up");
-        error.to_string()
+        match posts {
+            Ok(posts) => Ok(posts.into_iter().map(|post| post.slug).collect()),
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     const DATE: &str = "date = \"2026-01-01T00:00:00Z\"";
 
     // SEC-045: every post is checked before the first one is written.
-    #[tokio::test]
-    async fn a_malformed_post_aborts_before_database_work() {
-        let error = ingest_error(&[("a.md", DATE), ("b.md", "date = \"not-a-date\"")]).await;
+    #[test]
+    fn a_malformed_post_aborts_before_database_work() {
+        let error = read(&[("a.md", DATE), ("b.md", "date = \"not-a-date\"")]).unwrap_err();
         assert!(error.contains("b.md") && error.contains("date"), "{error}");
 
-        let error = ingest_error(&[("a.md", DATE), ("Not A Slug.md", DATE)]).await;
+        let error = read(&[("a.md", DATE), ("Not A Slug.md", DATE)]).unwrap_err();
         assert!(
             error.contains("Not A Slug.md") && error.contains("slug"),
             "{error}"
         );
     }
 
-    #[tokio::test]
-    async fn a_repeated_slug_aborts_before_database_work() {
+    #[test]
+    fn a_repeated_slug_aborts_before_database_work() {
         let copy = format!("{DATE}\nslug = \"a\"");
-        let error = ingest_error(&[("a.md", DATE), ("b.md", &copy)]).await;
+        let error = read(&[("a.md", DATE), ("b.md", &copy)]).unwrap_err();
         assert!(
             error.contains("a.md") && error.contains("b.md") && error.contains("`a`"),
             "{error}"
         );
     }
 
-    #[tokio::test]
-    async fn valid_posts_reach_the_database_selection() {
-        let error = ingest_error(&[("a.md", DATE), ("b.md", DATE)]).await;
-        assert!(error.contains("DATABASE_URL"), "{error}");
+    #[test]
+    fn valid_posts_are_read_in_order_and_other_files_are_not() {
+        let slugs = read(&[("b.md", DATE), ("a.md", DATE), ("notes.txt", DATE)]);
+        assert_eq!(slugs.unwrap(), ["a", "b"]);
     }
 
-    #[tokio::test]
-    async fn partial_inventory_aborts_before_database_work() {
+    #[test]
+    fn partial_inventory_aborts_before_database_work() {
         let entries = [
             Ok(PathBuf::from("first.md")),
             Err(io::Error::other("directory read failed")),
         ];
-        let error = ingest("posts", true, entries)
-            .await
-            .expect_err("partial inventory must abort ingest");
+        let error = read_posts("posts", entries).expect_err("partial inventory must abort ingest");
         assert_eq!(
             error.to_string(),
             "cannot enumerate content dir `posts`: directory read failed"

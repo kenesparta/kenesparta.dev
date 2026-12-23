@@ -1738,20 +1738,20 @@ now covers every target that starts with `aws_`, so a crate that the SDK adds la
 **Severity:** Medium · **Status:** Fixed in code 2026-12-23 · **Where:** `.github/workflows/working-tree.yml`,
 `.github/working-tree/`, `Makefile`
 
-**Finding.** GitHub ran the two dependency audits and nothing else, and those only when a manifest changed. The
-tests behind SEC-004, SEC-005, SEC-012 and SEC-025 never ran there. The change that replaced `chrono` (SEC-031)
-reached `v0.6.3` without a single check run. The review inverted the origin gate's comparison: the code compiled
-and `refuses_a_missing_or_wrong_header` failed, which GitHub would not have reported.
+**Finding.** GitHub ran the two dependency audits and nothing else, and those only when a manifest changed. The tests
+behind SEC-004, SEC-005, SEC-012 and SEC-025 never ran there. The change that replaced `chrono` (SEC-031) reached
+`v0.6.3` with the dependency audits run on it and none of the tests. The review inverted the origin gate's comparison:
+the code compiled and `refuses_a_missing_or_wrong_header` failed, which GitHub would not have reported.
 
-**Change.** One job, `working-tree`, runs on every pull request and every push to `main`, with no path filter. It
-calls `make check` (lockfile, format, Clippy, the locked workspace tests with `ingest`, the wasm type check) and
-`make security` (the publishing lint of SEC-033 and `cargo audit`). It has `contents: read`, no secrets and no
-persisted checkout credentials, because it runs code from the pull request. A guard checks the branch name, the
+**Change.** One job, `working-tree`, runs on every pull request and every push to `main`, with no path filter. It calls
+`make check` (lockfile, format, Clippy, the locked workspace tests with `ingest`, the wasm type check) and `make
+security` (the publishing lint of SEC-033 and `cargo audit`). It has `contents: read`, no secrets and no persisted
+checkout credentials, because it runs code from the pull request. A guard checks the branch name, except on a fork, the
 title and each commit subject. The publishing workflow can call the same job for a tag. It replaces the
-`security-checks.yml` that an unpublished branch carried.
+`security-checks.yml` of pull request #69, which ran the publishing lint and the tests.
 
-**Verification.** `python3 .github/working-tree/guard.py check` passes locally with 73 tests, and actionlint accepts
-the workflow. A telemetry test that failed locally stopped the whole command with a nonzero exit.
+**Verification.** `python3 .github/working-tree/guard.py check` passes locally with 73 tests, and actionlint accepts the
+workflow. A telemetry test that failed locally stopped the whole command with a nonzero exit.
 
 **Follow-ups.** The Playwright suite needs a database and stays local. No check builds the Docker image, so a pull
 request that changes only the Dockerfile needs a local `docker build`.
@@ -1762,45 +1762,48 @@ request that changes only the Dockerfile needs a local `docker build`.
 `apps/backend/src/telemetry.rs`, `crates/bc-blog/src/domain/model.rs`
 
 **Finding.** Nothing limited a request body or a post slug. A slug that the database rejects was written whole to the
-ERROR log, and JSON writes a control character as six bytes. On the release build of `8eff66e` with a local Postgres, a
-body of 4.4 MB produced 26.4 MB of log. The access log also recorded the user agent, the referrer and the path at any
-length: a 27,000-byte user agent wrote 54 KB, also on a request that the origin gate refused. CloudWatch bills by
-volume and the account's budget only sends a mail, so one anonymous client could raise the cost.
+ERROR log, and JSON writes a control character as six bytes, so one request could write an event several times its own
+size. The access log also recorded the user agent, the referrer and the path at any length, even on a request that the
+origin gate refused. CloudWatch bills by volume. Measured on the release build of `8eff66e` with a local Postgres.
 
 **Change.** Every route reads at most 16 KiB of body. The limit wraps the whole router, because `leptos_routes`
-registers the server functions on routes of its own. One rule, `is_valid_slug`, allows 1 to 200 characters of
-`a-z`, `0-9` and `-`. The reads apply it before any query and answer "not found", and the write refuses to store
-anything else. The access log keeps at most 512 bytes of each value that the client controls, cut after decoding.
+registers the server functions on routes of its own. One rule, `is_valid_slug`, allows 1 to 200 characters of `a-z`,
+`0-9` and `-`. The reads apply it before any query and answer "not found", and the write refuses to store anything else.
+The access log keeps at most 512 bytes of each value that the client controls, cut after decoding.
 
 **Verification.** The five new tests failed on the previous code. They send an oversized body with and without a
-declared length, slugs outside the rule to the page and to its `.md` variant, and 9,000-byte values in the method,
-path, user agent, referrer and city. Each logged event stays under 16 KiB. The published site listed no post on
-2026-12-23, and the only file in `content/posts` fits the rule, so no public URL changes.
+declared length, slugs outside the rule to the page and to its `.md` variant, and 9,000-byte values in the method, path,
+user agent, referrer and city. Each logged event stays under 16 KiB. The published site listed no post on 2026-12-23,
+and the only file in `content/posts` fits the rule, so no public URL changes.
 
 One new test hung in 7 of 25 runs. Leptos stops every resource in the process from loading while it lists the routes,
 and the tests list them while other pages render. The server does it once, before it listens, so production was not
 affected. `build_app` now lists them once per process, and 100 runs passed.
 
-**Follow-ups.** The Lambda and CloudWatch side of the cost was not measured.
+**Follow-ups.** The Lambda and CloudWatch side of the cost was not measured. A server function that gets too much body
+with no declared length answers 500 instead of 413. The Lambda Web Adapter declares the length of an ordinary request.
 
-### SEC-043 — A URL that is not UTF-8 panicked its request
+### SEC-043 — A URL that the router cannot decode panicked its request
 
 **Severity:** Low · **Status:** Fixed in code 2026-12-23 · **Where:** `apps/backend/src/http.rs`
 
-**Finding.** `leptos_router` 0.8.10 unwraps the UTF-8 decoding of route parameters and query values. A URL that decodes
-to anything else panicked its request task. The client got no response, and neither the access log nor the trace layer
-recorded the request. Only that request failed: the Lambda Web Adapter reported an invocation error, and the server and
-the requests around it carried on.
+**Finding.** `leptos_router` 0.8.10 decodes route parameters and query values twice and unwraps the UTF-8 result. A path
+that is not UTF-8 after either round, or a query value that is not after the second, panicked its request task. The
+client got no response, and neither the access log nor the trace layer recorded the request. Only that request failed:
+the Lambda Web Adapter reported an invocation error, and the server and the requests around it carried on.
 
-**Change.** A middleware answers 400 when the path or the query does not decode to UTF-8. It decodes twice, as the
-router does with these values, so doubly encoded forms are refused too. Behind it, `CatchPanicLayer` turns any other
-panic in a handler into an empty 500 that carries the security headers and reaches both logs. The server's release
-profile unwinds, which the layer needs. The access log now uses the `percent-encoding` crate, already in the lock, in
-place of its own decoder.
+**Change.** A middleware answers 400 to those URLs. The router's first decoding of a query replaces invalid bytes, so a
+Latin-1 query such as `?q=caf%E9` never panicked and is still served. Behind it, `CatchPanicLayer` turns any other panic
+in a handler into an empty 500 that carries the security headers and reaches both logs. The server's release profile
+unwinds, which the layer needs. The access log now uses the `percent-encoding` crate, already in the lock, in place of
+its own decoder.
 
 **Verification.** The tests failed on the previous code. Nine URLs in single and double encoding answer 400 with the
-security headers and an empty body. Valid UTF-8, a literal percent sign and a triple encoding are served as before. A
-handler that panics answers 500.
+security headers and an empty body. Valid UTF-8, a Latin-1 query, a literal percent sign and a triple encoding are
+served as before. A handler that panics inside the server's own middleware answers 500 with the security headers and is
+logged.
+
+The first version also refused Latin-1 queries, which production serves. A second review found it before the release.
 
 **Follow-ups.** `leptos_router` 0.8.13 fixes the decoding but does not resolve with the pinned `wasm-bindgen`. When it
 does, remove the 400 middleware, which also refuses a harmless `?q=50%25ab`. Keep `CatchPanicLayer`.
@@ -1817,8 +1820,8 @@ and left no event. The function's own log level also drops Lambda's per-invocati
 the origin gate answers, or a server error. Served assets and the missing favicon stay out of the log.
 
 **Verification.** The test failed on the previous code with an empty list. Through the real router it sends refused
-requests to both paths, a served file and the missing favicon. The server error comes from a small router with the same
-two layers, because no asset route fails on demand. Only the refusals and the error are logged.
+requests to both paths, a served file and the missing favicon. The server error comes from a handler that panics inside
+the same middleware, because no asset route fails on demand. Only the refusals and the error are logged.
 
 ### SEC-045 — A mistake in one post left production partly published
 
@@ -1832,9 +1835,10 @@ unapplied behind it. Two files with the same slug overwrote each other, status i
 database configuration is read. The error names the file, or both files. An empty content directory still applies the
 migrations, which bootstraps a new database, and still never prunes.
 
-**Verification.** The tests run ingest with no database configured. On the previous code a malformed date and a repeated
-slug both reported the missing configuration, so the check came too late. Now each reports its file, and valid posts
-get as far as the database selection.
+**Verification.** On the previous code a malformed date and a repeated slug both reported the missing database
+configuration, so the check came too late. Now each reports its file. Reading the posts is a function of its own that
+never sees the database configuration. The first version of these tests ran all of `ingest`, and would have written two
+test posts to any database that the shell named.
 
 **Follow-ups.** The writes are not one transaction. A database error halfway still leaves part of the posts stored, and
 running the command again repairs it.
@@ -1945,17 +1949,17 @@ The id is an identifier and not a credential (SEC-002 says the same of the role'
 **Severity:** Low · **Status:** Fixed in code 2026-12-23 · **Where:** `.github/workflows/publish-image.yml`,
 `scripts/verify_release_tag.sh`
 
-**Finding.** SEC-008 made signed tags half of the release gate, but no step read the signature, the tag object or the place
-of the commit on `main`. Nothing ran the tests or `cargo audit` on the tagged commit, and ECR's scan reads four Alpine
-packages and none of the Rust crates. `v0.6.1` was built while the audit on `main` was red (SEC-027). `id-token: write`
-was set for the whole workflow, so any job added later could have asked for the production token.
+**Finding.** SEC-008 made signed tags half of the release gate, but no step read the signature, the tag object or the
+place of the commit on `main`. Nothing ran the tests or `cargo audit` on the tagged commit, and ECR's scan reads four
+Alpine packages and none of the Rust crates. `v0.6.1` was built while the audit on `main` was red (SEC-027). `id-token:
+write` was set for the whole workflow, so any job added later could have asked for the production token.
 
-**Change.** Two jobs without AWS access run first. `verify-tag` requires an active tag ruleset, an annotated tag that points
-at this commit, a signature that GitHub verifies, and a commit on `main`. `checks` calls the `working-tree` job of
-SEC-039, `cargo audit` included. Only `build-push` has `id-token: write`, and only after both. No checkout keeps its
-credentials.
+**Change.** Two jobs without AWS access run first. `verify-tag` requires an active tag ruleset, an annotated tag that
+points at this commit and was signed under this name, a signature that GitHub verifies, and a commit on `main`. `checks`
+calls the `working-tree` job of SEC-039, `cargo audit` included. Only `build-push` has `id-token: write`, and only after
+both. No checkout keeps its credentials.
 
-**Verification.** `make check/release` runs the script on five cases with a stand-in for GitHub. Against the real tags it
+**Verification.** `make check/release` runs the script on six cases with a stand-in for GitHub. Against the real tags it
 accepts `v0.5.0`, `v0.6.2` and `v0.6.3`, and refuses the unsigned `v0.4.3` and a commit that is not on `main`.
 
 **Follow-ups.** A tag brings its own workflow file, so this stops mistakes and not an attacker who can create tags. The
@@ -1970,53 +1974,64 @@ release anyway, add `[yanked] enabled = false` to `.cargo/audit.toml` with an en
 **Finding.** The deploy compared configuration values and moved `latest`. The server exits at startup when its
 configuration, its secret or the database connection is missing, and no step or alarm would have noticed.
 
-**Change.** After the update, the script waits up to two minutes for the home page to show the tag and commit of this
-release (SEC-017). CloudFront keeps an origin error for ten seconds, so the attempts are spread out. If the stamp does
-not appear, the function goes back to the image it ran before, the run fails and `latest` stays. The script reads only
-the image URI, because the function's full configuration contains `ORIGIN_SECRET`.
+**Change.** After the update, the script waits two minutes, or five when the site hangs, for the home page to show the
+tag and commit of this release (SEC-017). CloudFront keeps an origin error for ten seconds, so the attempts are spread
+out. If the stamp does not appear, the function goes back to the image it ran before, the run fails and `latest` stays.
+The script reads only the image URI, because the function's full configuration contains `ORIGIN_SECRET`. A second step
+puts the image back when the run is cancelled while the script works.
 
-**Verification.** `make check/release` runs six cases with stand-ins for AWS and the site, among them a cached error, the
-page of another release, a site that never answers and a restore that fails. Without the restore, three of them fail.
+**Verification.** `make check/release` runs eight cases with stand-ins for AWS and the site, among them a cached error,
+the page of another release, a site that never answers and a restore that fails. Without the restore, three of them
+fail. With the same stand-ins, stopping the script while it polled left the new image, and the second step put the old
+one back.
 
-**Follow-ups.** The previous image has to work with the new schema, because `make blog/publish` runs before the tag. After
-a rollback the version number is spent, since ECR's version tags are immutable. Release the fix as the next one.
+**Follow-ups.** If the runner itself is lost during the check, nobody restores the image: do it by hand before the next
+release, which would otherwise take the broken image as its previous one. The previous image has to work with the new
+schema, because `make blog/publish` runs before the tag. After a rollback the version number is spent, since ECR's
+version tags are immutable. Release the fix as the next one.
 
 ### SEC-051 — Rotating the secret files kept the old data key
 
 **Severity:** Low · **Status:** Fixed in code 2026-12-23 · **Where:** `Makefile`
 
-**Finding.** `make secrets-rotate` ran `sops updatekeys`, which wraps the existing data key for the new recipients. SOPS keeps
-that key on every edit too. A removed recipient that saved the data key could therefore read every later version of the
-file. SEC-002 names this target as the way to rotate. The recipient changed once, in `c4dc474`, which generated new data
-keys by hand and had no entry here.
+**Finding.** `make secrets-rotate` ran `sops updatekeys`, which wraps the existing data key for the new recipients. SOPS
+keeps that key on every edit too. A removed recipient that saved the data key could therefore read every later version
+of the file. SEC-002 names this target as the way to rotate. The recipient changed once, in `c4dc474`, which generated
+new data keys by hand and had no entry here.
 
-**Change.** The target runs `updatekeys` and then `sops rotate` for each file, and stops at the first failure.
+**Change.** For each file the target runs `sops rotate`, which makes a new data key, and then `updatekeys --yes`, which
+wraps it for the recipients in `.sops.yaml` only. It stops at the first failure. In this order the old identity alone
+can replace itself. `make security/lint` checks the order, the flag and the stop.
 
-**Verification.** With disposable keys and synthetic files, the old key and the old wrapped data key opened a file written
-after `updatekeys`, and failed on one written after the new target. The new recipient reads both files. A broken first
-file stops the run and leaves the second untouched. The real files were not opened or changed.
+**Verification.** With disposable keys and synthetic files, the old key and the old wrapped data key opened a file
+written after `updatekeys`, and failed on one written after the new target. The new recipient reads both files. A broken
+first file stops the run and leaves the second untouched. The real files were not opened or changed. The first version
+ran the two commands in the other order and asked first: declining still rewrote the file for the removed recipient, and
+a machine that held only the old key stopped halfway.
 
-**Follow-ups.** Rotation protects later versions only, because the history of this repository is public: after a compromise,
-change the values too. `secrets/prod.enc.env` still holds the `DATABASE_URL` of the host destroyed on 2026-11-27, and
-SEC-025 planned to remove it.
+**Follow-ups.** Rotation protects later versions only, because the history of this repository is public: after a
+compromise, change the values too. `secrets/prod.enc.env` still holds the `DATABASE_URL` of the host destroyed on
+2026-11-27, and SEC-025 planned to remove it.
 
 ### SEC-052 — Nothing stopped a plaintext secret from being committed
 
 **Severity:** Low · **Status:** Fixed 2026-12-23 · **Where:** `.gitignore`, `.dockerignore`, `scripts/security_lint.py`,
 GitHub → Settings → Advanced Security
 
-**Finding.** `.gitignore` covered two names for a decrypted file. A `.env`, a decrypted copy under another name or an age key
-would have been committed to a public repository without a warning. `.dockerignore` matched dotenv files only at the
-root of the context, so `apps/backend/.env` reached a build layer. Secret scanning and push protection were off. The
+**Finding.** `.gitignore` covered two names for a decrypted file. A `.env`, a decrypted copy under another name or an
+age key would have been committed to a public repository without a warning. `.dockerignore` matched dotenv files only at
+the root of the context, so `apps/backend/.env` reached a build layer. Secret scanning and push protection were off. The
 review searched the full history and found no leaked secret.
 
-**Change.** Everything under `secrets/` is ignored except `*.enc.env`, and so are dotenv, key and PEM files anywhere. Nested
-dotenv files stay out of the image build. `make security/lint` checks nine such names and that every value in the
-tracked secret files is encrypted. Secret scanning and push protection are on.
+**Change.** Everything under `secrets/` is ignored except `*.enc.env`, and so are dotenv, key and PEM files anywhere,
+`prod.env` and `.envrc` included. The same names stay out of the image build. `make security/lint` checks thirteen such
+names and that every value and comment in the tracked secret files is encrypted. Secret scanning and push protection are
+on.
 
-**Verification.** With the old rules the lint names eight of the nine files. With a plaintext value in a tracked secret file
-it names the variable and not the value. The settings read back as enabled, with no open
-alert shortly after. GitHub does not show whether its first scan of the history had finished.
+**Verification.** With the old rules the lint names twelve of the thirteen files. With a plaintext value in a tracked
+secret file it names the variable and not the value, also when the file's name has a space or an accent. The settings
+read back as enabled, with no open alert shortly after. GitHub does not show whether its first scan of the history had
+finished.
 
 **Follow-ups.** GitHub recognises tokens of known providers. It does not recognise a database URL or this repository's
 post-quantum age keys, so the ignore rules are the control for those.

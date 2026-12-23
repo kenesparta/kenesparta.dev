@@ -50,20 +50,19 @@ fn catch_panics() -> CatchPanicLayer<fn(Box<dyn Any + Send>) -> Response> {
     })
 }
 
-/// Answers 400 to a URL that does not decode to UTF-8 (SECURITY.md SEC-043).
+/// Answers 400 to a URL that the router cannot decode (SECURITY.md SEC-043).
 ///
-/// The locked `leptos_router` unwraps that decoding and applies it twice to
-/// route parameters and query values, so both rounds are checked here. Remove
-/// this once `leptos_router` 0.8.13 or later resolves: it handles these URLs,
-/// and this check also refuses a harmless `?q=50%25ab`.
+/// The locked `leptos_router` decodes route parameters and query values twice
+/// and unwraps the result. Both rounds are strict for the path. For the query
+/// the first one replaces invalid bytes, so `?q=caf%E9` is served and only a
+/// doubly encoded byte panics. Remove this once `leptos_router` 0.8.13 or later
+/// resolves: it handles these URLs, and this check also refuses a harmless
+/// `?q=50%25ab`.
 async fn refuse_undecodable_url(request: Request, next: Next) -> Response {
-    let decodes = |raw: &str| {
-        percent_decode_str(raw)
-            .decode_utf8()
-            .is_ok_and(|once| percent_decode_str(&once).decode_utf8().is_ok())
-    };
-    let uri = request.uri();
-    if !decodes(uri.path()) || !uri.query().is_none_or(decodes) {
+    let decodes = |text: &str| percent_decode_str(text).decode_utf8().is_ok();
+    let path = percent_decode_str(request.uri().path()).decode_utf8();
+    let query = percent_decode_str(request.uri().query().unwrap_or_default()).decode_utf8_lossy();
+    if !path.is_ok_and(|path| decodes(&path)) || !decodes(&query) {
         return StatusCode::BAD_REQUEST.into_response();
     }
     next.run(request).await
@@ -89,8 +88,8 @@ pub async fn handle_server_fns(
 /// build the app many times, in parallel with pages that render.
 static ROUTES: LazyLock<Vec<AxumRouteListing>> = LazyLock::new(|| generate_route_list(App));
 
-/// The whole application: routes, Leptos pages and every middleware, in
-/// order. `main` binds it to a socket; tests drive it directly.
+/// The whole application: the routes and Leptos pages, inside every middleware.
+/// `main` binds it to a socket; tests drive it directly.
 pub fn build_app(state: ServerState) -> Router {
     let origin_gate = state.origin_gate.clone();
     let db_refresh = state.db_refresh.clone();
@@ -136,7 +135,12 @@ pub fn build_app(state: ServerState) -> Router {
             dsql::refresh,
         ))
         .with_state(state);
+    with_middleware(router, origin_gate)
+}
 
+/// Every middleware that sees a request before it is routed, in order. Apart
+/// from the routes so that a test can put a handler that panics inside it.
+fn with_middleware(router: Router, origin_gate: OriginGate) -> Router {
     // The Markdown-variant rewrite has to run BEFORE routing, and
     // `Router::layer` runs after it (it wraps each matched route's service), by
     // which point `/blog/{slug}.md` has already matched the Leptos page route
@@ -150,7 +154,7 @@ pub fn build_app(state: ServerState) -> Router {
         // error handler and the data resource panics the worker — a crafted
         // URL must not take a thread down.
         .layer(axum::middleware::from_fn(seo::redirect_trailing_slash))
-        // Before the redirect too, which would otherwise repeat the bad URL.
+        // Before the redirect too, which would otherwise repeat a refused URL.
         .layer(axum::middleware::from_fn(refuse_undecodable_url))
         // Outside everything that can panic and inside the headers and the
         // logs, so the 500 carries the first and reaches the second.
@@ -191,7 +195,7 @@ mod tests {
     use sqlx::postgres::PgPoolOptions;
     use tower::ServiceExt;
 
-    use super::{ServerState, build_app, catch_panics};
+    use super::{ServerState, build_app, with_middleware};
     use crate::composition::wire;
     use crate::security::CSP_HEADER;
 
@@ -334,11 +338,9 @@ mod tests {
 
         crate::telemetry::init();
         let gate = OriginGate::from_values(Some("fixture".into()), None, true).expect("gate");
-        let app = app_with(gate, site_root.to_str().expect("UTF-8 path"));
-        let broken = Router::new()
-            .route("/pkg/broken", axum::routing::get(panicking))
-            .layer(catch_panics())
-            .layer(axum::middleware::from_fn(crate::telemetry::access_log));
+        let app = app_with(gate.clone(), site_root.to_str().expect("UTF-8 path"));
+        let broken = Router::new().route("/pkg/broken", axum::routing::get(panicking));
+        let broken = with_middleware(broken, gate);
         for (app, path, credential, expected) in [
             (&app, "/pkg/app.js", "wrong", StatusCode::FORBIDDEN),
             (&app, "/favicon.ico", "wrong", StatusCode::FORBIDDEN),
@@ -347,7 +349,7 @@ mod tests {
             (
                 &broken,
                 "/pkg/broken",
-                "",
+                "fixture",
                 StatusCode::INTERNAL_SERVER_ERROR,
             ),
         ] {
@@ -382,10 +384,10 @@ mod tests {
         );
     }
 
-    // SEC-043: the locked leptos_router panics on every one of these. The
-    // doubly encoded forms matter because it decodes route values twice.
+    // SEC-043: the locked leptos_router panics on the first list and serves the
+    // second. It decodes twice, and a query value strictly only the second time.
     #[tokio::test]
-    async fn a_url_that_does_not_decode_to_utf8_is_a_bad_request() {
+    async fn a_url_that_the_router_cannot_decode_is_a_bad_request() {
         for path in [
             "/blog/%FF",
             "/blog/%25FF",
@@ -394,15 +396,21 @@ mod tests {
             "/blog/%FF/",
             "/blog/%FF.md",
             "/?x=%25FF",
-            "/about?a=1&q=%E9",
-            "/no-such-page?x=%FF",
+            "/about?a=1&q=%25E9",
+            "/no-such-page?x=%25FF",
         ] {
             let (status, headers, body) = get(path).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
             assert_static_headers(&headers);
             assert!(body.is_empty(), "{path}");
         }
-        for path in ["/about?q=caf%C3%A9", "/about?q=100%25", "/about?q=5%2"] {
+        for path in [
+            "/about?q=caf%C3%A9",
+            "/about?q=100%25",
+            "/about?q=5%2",
+            "/about?a=1&q=caf%E9",
+            "/?x=%FF",
+        ] {
             assert_eq!(get(path).await.0, StatusCode::OK, "{path}");
         }
         assert_eq!(get("/blog/%2525FF").await.0, StatusCode::NOT_FOUND);
@@ -410,10 +418,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_panicking_handler_answers_an_empty_500() {
-        let app = Router::new()
-            .route("/", axum::routing::get(panicking))
-            .layer(catch_panics())
-            .layer(axum::middleware::from_fn(crate::security::headers));
+        let router = Router::new().route("/", axum::routing::get(panicking));
+        let app = with_middleware(router, crate::origin_gate::OriginGate::disabled());
         let request = Request::get("/").body(Body::empty()).expect("request");
         let response = app.oneshot(request).await.expect("router");
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -470,13 +476,14 @@ mod tests {
             assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE, "{path}");
             assert_static_headers(response.headers());
         }
-        // Without a declared length the limit applies while the body is read.
+        // Without a declared length the limit applies while the body is read,
+        // and the server function reports it as an error of its own.
         let request = Request::post(function)
             .header("content-type", "application/x-www-form-urlencoded")
             .body(Body::from(format!("slug={}", "a".repeat(17 * 1024))))
             .expect("request");
         let response = app().oneshot(request).await.expect("router");
-        assert!(!response.status().is_success(), "{}", response.status());
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
     #[test]
