@@ -139,6 +139,7 @@ make dev/up          # docker compose: app + PostgreSQL, DATABASE_URL wired
 ```
 Or on the host (needs the dev DB: `docker compose -f docker-compose.dev.yml up -d postgres`):
 ```bash
+make css             # once in a new clone, and after editing style/parts/
 sops exec-env secrets/dev.enc.env 'sh -c "cd apps/backend && cargo leptos watch"'
 ```
 This starts the dev server with hot-reload at http://0.0.0.0:3000. The app
@@ -192,8 +193,7 @@ and the run unsets `DATABASE_URL`. The public site reads the same cluster.
 
 **Building for production:**
 ```bash
-cd apps/backend
-cargo leptos build --release
+make leptos/build    # make css, then cargo leptos build --release in apps/backend
 ```
 Output: `target/release/backend` (binary) and `target/kdevsite/` (site assets)
 
@@ -205,6 +205,7 @@ cargo check -p backend --features hydrate --target wasm32-unknown-unknown # wasm
 
 **Running end-to-end tests:**
 ```bash
+make css
 cd apps/backend
 cargo leptos end-to-end          # Debug mode
 cargo leptos end-to-end --release # Release mode

@@ -66,6 +66,7 @@ make dev/up
 Or on the host (needs the dev database running: `docker compose -f docker-compose.dev.yml up -d postgres`):
 
 ```bash
+make css   # once in a new clone, and after editing style/parts/
 sops exec-env secrets/dev.enc.env 'sh -c "cd apps/backend && cargo leptos watch"'
 ```
 
@@ -76,8 +77,7 @@ it, and `sops exec-env` injects it from the encrypted dev secrets.
 ### Building for Production
 
 ```bash
-cd apps/backend
-cargo leptos build --release
+make leptos/build   # the CSS bundle, then cargo leptos build --release
 ```
 
 Output:
@@ -87,6 +87,7 @@ Output:
 ### Running Tests
 
 ```bash
+make css
 cd apps/backend
 
 # Debug mode
