@@ -37,7 +37,7 @@ dependency for an advisory — and read it before changing any of those.
   In production stdout ships to CloudWatch Logs (`/kenesparta/blog`, 7-day retention — personal-infra
   AD-11), where Logs Insights auto-parses the JSON fields. `telemetry::access_log` (outermost
   middleware) emits one INFO `"request"` event per page request — viewer IP + country/region/city,
-  method, public path, status, latency, user-agent, HTTP(S) referrer origin — skipping `/pkg/*` and favicon noise.
+  method, public path, status, latency, user-agent, HTTP(S) referrer origin — skipping `/pkg/*` and favicon noise unless refused or failed (SEC-044).
   The IP arrives as `true-client-ip` (injected, spoof-proof, by a viewer-request CloudFront Function)
   and the geo as `CloudFront-Viewer-*` headers (forwarded by a custom cache policy) — both from
   personal-infra AD-12. Only origin-verified traffic carries viewer fields in the log. Geo values are percent-decoded;

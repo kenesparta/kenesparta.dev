@@ -1804,6 +1804,21 @@ handler that panics answers 500.
 **Follow-ups.** `leptos_router` 0.8.13 fixes the decoding but does not resolve with the pinned `wasm-bindgen`. When it
 does, remove the 400 middleware, which also refuses a harmless `?q=50%25ab`. Keep `CatchPanicLayer`.
 
+### SEC-044 — Refused asset requests left no log event
+
+**Severity:** Low · **Status:** Fixed in code 2026-12-23 · **Where:** `apps/backend/src/telemetry.rs`
+
+**Finding.** SEC-025 mounts the origin gate inside the access log "so a refusal is logged". The access log skipped
+`/pkg/` and `/favicon.ico` before it knew the status, so a direct call to the Function URL on those paths got its 403
+and left no event. The function's own log level also drops Lambda's per-invocation lines.
+
+**Change.** The access log decides after the response. A request for an asset is logged when its status is 403, which only
+the origin gate answers, or a server error. Served assets and the missing favicon stay out of the log.
+
+**Verification.** The test failed on the previous code with an empty list. Through the real router it sends refused
+requests to both paths, a served file and the missing favicon. The server error comes from a small router with the same
+two layers, because no asset route fails on demand. Only the refusals and the error are logged.
+
 ## Open findings
 
 SEC-026 closed with `v0.6.2`, and SEC-024 with SEC-028. Every finding of the 2026-08-23 audit

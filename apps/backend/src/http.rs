@@ -202,12 +202,17 @@ mod tests {
     }
 
     fn app_with_gate(origin_gate: crate::origin_gate::OriginGate) -> axum::Router {
+        app_with(origin_gate, "target/no-site")
+    }
+
+    fn app_with(origin_gate: crate::origin_gate::OriginGate, site_root: &str) -> axum::Router {
         let pool = PgPoolOptions::new()
             .acquire_timeout(Duration::from_secs(1))
             .connect_lazy("postgres://nobody@127.0.0.1:1/none")
             .expect("lazy pool only parses the url");
         let leptos_options = LeptosOptions::builder()
             .output_name("kenespartadev")
+            .site_root(site_root)
             .build();
         build_app(ServerState {
             leptos_options,
@@ -315,6 +320,66 @@ mod tests {
                 assert_eq!(response.status(), StatusCode::NOT_FOUND);
             }
         }
+    }
+
+    /// Requests for asset paths: two refused, one served, one missing, one broken.
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "run by asset_requests_are_logged_only_when_refused_or_broken"]
+    async fn emit_asset_fixture() {
+        use crate::origin_gate::{HEADER, OriginGate};
+
+        let site_root = std::env::temp_dir().join(format!("kdevsite-{}", std::process::id()));
+        std::fs::create_dir_all(site_root.join("pkg")).expect("site root");
+        std::fs::write(site_root.join("pkg/app.js"), "served").expect("asset");
+
+        crate::telemetry::init();
+        let gate = OriginGate::from_values(Some("fixture".into()), None, true).expect("gate");
+        let app = app_with(gate, site_root.to_str().expect("UTF-8 path"));
+        let broken = Router::new()
+            .route("/pkg/broken", axum::routing::get(panicking))
+            .layer(catch_panics())
+            .layer(axum::middleware::from_fn(crate::telemetry::access_log));
+        for (app, path, credential, expected) in [
+            (&app, "/pkg/app.js", "wrong", StatusCode::FORBIDDEN),
+            (&app, "/favicon.ico", "wrong", StatusCode::FORBIDDEN),
+            (&app, "/pkg/app.js", "fixture", StatusCode::OK),
+            (&app, "/favicon.ico", "fixture", StatusCode::NOT_FOUND),
+            (
+                &broken,
+                "/pkg/broken",
+                "",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        ] {
+            let request = Request::get(path)
+                .header(HEADER, credential)
+                .body(Body::empty())
+                .expect("request");
+            let response = app.clone().oneshot(request).await.expect("router");
+            assert_eq!(response.status(), expected, "{path}");
+        }
+        std::fs::remove_dir_all(site_root).expect("clean up");
+    }
+
+    // SEC-044: the asset paths are quiet, but not for a caller that went
+    // around CloudFront or for a response that failed.
+    #[test]
+    fn asset_requests_are_logged_only_when_refused_or_broken() {
+        let logged: Vec<_> = json_events(&logs_of("emit_asset_fixture", "info"))
+            .iter()
+            .filter(|event| event["message"] == "request")
+            .map(|event| {
+                format!(
+                    "{} {}",
+                    event["path"].as_str().unwrap_or("?"),
+                    event["status"]
+                )
+            })
+            .collect();
+        assert_eq!(
+            logged,
+            ["/pkg/app.js 403", "/favicon.ico 403", "/pkg/broken 500"]
+        );
     }
 
     // SEC-043: the locked leptos_router panics on every one of these. The

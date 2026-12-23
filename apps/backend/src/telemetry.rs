@@ -15,7 +15,7 @@
 use std::time::Instant;
 
 use axum::extract::Request;
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
 use tracing_subscriber::filter::{EnvFilter, LevelFilter, Targets};
@@ -56,12 +56,6 @@ fn clip(value: &str) -> &str {
 /// `path` is the public URI (`/blog/<slug>.md`), not the internal rewrite.
 pub async fn access_log(request: Request, next: Next) -> Response {
     let path = request.uri().path().to_string();
-    // Asset fetches (css/js/wasm accompany every page view) would triple the
-    // volume for zero information about who is reading what.
-    if path.starts_with("/pkg/") || path == "/favicon.ico" {
-        return next.run(request).await;
-    }
-
     let method = request.method().to_string();
     let headers = request.headers();
     let client_ip = header(headers, "true-client-ip");
@@ -79,6 +73,16 @@ pub async fn access_log(request: Request, next: Next) -> Response {
     let started = Instant::now();
     let response = next.run(request).await;
 
+    // Asset fetches (css/js/wasm accompany every page view) would triple the
+    // volume for zero information about who is reading what. The exceptions are
+    // a refusal, which only the origin gate answers with a 403, and a failure
+    // (SECURITY.md SEC-044). A 404 stays quiet: the site has no favicon.
+    let status = response.status();
+    let asset = path.starts_with("/pkg/") || path == "/favicon.ico";
+    if asset && status != StatusCode::FORBIDDEN && !status.is_server_error() {
+        return response;
+    }
+
     let verified = crate::origin_gate::verified(&response);
     tracing::info!(
         client_ip = verified.then_some(client_ip.as_str()),
@@ -87,7 +91,7 @@ pub async fn access_log(request: Request, next: Next) -> Response {
         city = verified.then_some(city.as_str()),
         method = clip(&method),
         path = clip(&path),
-        status = response.status().as_u16(),
+        status = status.as_u16(),
         latency_ms = started.elapsed().as_millis() as u64,
         user_agent = %user_agent,
         referer = clip(referer.as_deref().unwrap_or("-")),
