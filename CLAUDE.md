@@ -394,8 +394,8 @@ CloudWatch group `/kenesparta/blog` through the function's `logging_config`. Dat
 ### Changes and pull requests
 
 Every change reaches `main` through a pull request. The ruleset `Protect main` has no bypass, so direct and forced pushes
-are refused for the owner too (SECURITY.md SEC-054). `working-tree` runs on each pull request (SEC-039). Merge only when
-it is green: GitHub does not require it until SEC-054 closes.
+are refused for the owner too (SECURITY.md SEC-054). It also requires a green `working-tree` (SEC-039) on a branch that
+is up to date with `main`, so update the branch after another pull request merges.
 
 ```bash
 git switch --no-track -c fix/123-short-description origin/main

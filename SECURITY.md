@@ -2057,24 +2057,25 @@ macOS with Rust 1.100.1. The image starts from the compose file and reaches a lo
 
 ### SEC-054 — `main` was unprotected and an administrator could move a release tag
 
-**Severity:** Low · **Status:** Pending, until the check is required · **Where:** GitHub → Settings → Rules, `.github/`
+**Severity:** Low · **Status:** Fixed 2026-12-23 · **Where:** GitHub → Settings → Rules, `.github/`
 
 **Finding.** `main` had no rule: direct pushes, force pushes and merges with failed checks all worked, and one pull request
 was merged on 2026-12-07 while the audit was red. `protect-release-tags` (SEC-008) lets an administrator bypass all of
 it, so a published tag could be moved or deleted. Its pattern `v*` stops at a slash, so nested tags were outside it.
 
 **Change.** Applied on 2026-12-23:
-- `Protect main` (30294471), with no bypass: a pull request with resolved threads, no deletion, no force push.
+- `Protect main` (30294471), with no bypass: a pull request with resolved threads, no deletion, no force push. Once
+  `working-tree` had passed on `main`, it became a required check on an up-to-date branch, accepted from GitHub Actions
+  only.
 - `Lock release tags` (30294466), with no bypass: nobody moves or deletes a `v*` tag.
 - `protect-release-tags` (21245040) also covers nested tags. Its id, its three rules and `refs/tags/v*` stay, because the
   release tooling in personal-infra checks them.
 - Templates, `CODEOWNERS` and a guard for branch names, titles and commits (SEC-039).
 
-**Verification.** The three rulesets were read back from the API after the change. No tag was moved to test them.
+**Verification.** The three rulesets were read back from the API after each change. No tag was moved to test them.
 
-**Follow-ups.**
-- Once `working-tree` has run on `main`, require it there on an up-to-date branch.
-- An administrator's token can still edit the rulesets. With one maintainer no review is required.
+**Follow-ups.** An administrator's token can still edit the rulesets. With one maintainer no review is required. Don't
+require `cargo-audit` or `uv-audit`: their path filters skip most pull requests, which would then wait forever.
 
 ### SEC-055 — A GitHub Pages site from 2025 is still published
 
@@ -2089,9 +2090,8 @@ why the last deployment is recorded here.
 
 ## Open findings
 
-**Pending on 2026-12-23:** SEC-054 waits for the `working-tree` workflow to reach `main`, and SEC-055 for the owner's
-decision. SEC-036 to SEC-038, SEC-040 to SEC-044 and SEC-046 to SEC-050 are fixed in code and reach production, or
-the release workflow, with the next version tag.
+**Pending on 2026-12-23:** SEC-055 waits for the owner's decision. SEC-036 to SEC-038, SEC-040 to SEC-044 and SEC-046
+to SEC-050 are fixed in code and reach production, or the release workflow, with the next version tag.
 
 SEC-026 closed with `v0.6.2`, and SEC-024 with SEC-028. Every finding of the 2026-08-23 audit
 (SEC-001 … SEC-012) plus SEC-013 … SEC-016 and SEC-018 … SEC-032 is Fixed above, and SEC-017 is
