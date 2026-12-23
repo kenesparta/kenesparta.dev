@@ -1819,6 +1819,25 @@ the origin gate answers, or a server error. Served assets and the missing favico
 requests to both paths, a served file and the missing favicon. The server error comes from a small router with the same
 two layers, because no asset route fails on demand. Only the refusals and the error are logged.
 
+### SEC-045 — A mistake in one post left production partly published
+
+**Severity:** Low · **Status:** Fixed in code 2026-12-23 · **Where:** `apps/backend/src/bin/ingest.rs`
+
+**Finding.** `ingest` migrated the database and then parsed and stored one file at a time. A mistake in a later file
+stopped the run with the earlier ones already public. A change such as turning a post back into a draft could stay
+unapplied behind it. Two files with the same slug overwrote each other, status included, and the run reported success.
+
+**Change.** Every post is parsed, its slug checked against the rule of SEC-042, and a repeated slug refused, before the
+database configuration is read. The error names the file, or both files. An empty content directory still applies the
+migrations, which bootstraps a new database, and still never prunes.
+
+**Verification.** The tests run ingest with no database configured. On the previous code a malformed date and a repeated
+slug both reported the missing configuration, so the check came too late. Now each reports its file, and valid posts
+get as far as the database selection.
+
+**Follow-ups.** The writes are not one transaction. A database error halfway still leaves part of the posts stored, and
+running the command again repairs it.
+
 ## Open findings
 
 SEC-026 closed with `v0.6.2`, and SEC-024 with SEC-028. Every finding of the 2026-08-23 audit

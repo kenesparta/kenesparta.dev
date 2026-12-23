@@ -158,7 +158,9 @@ make blog/ingest          # migrate + upsert content/posts/*.md into the dev DB
 make blog/publish         # migrate + upsert into PRODUCTION's Aurora DSQL (IAM, see below)
 ```
 Posts use TOML frontmatter between `+++` fences (title, summary, date RFC 3339,
-optional slug/author/tags/status; status defaults to "draft"). The ingest CLI
+optional slug/author/tags/status; status defaults to "draft"). A slug is 1 to 200
+characters of `a-z`, `0-9` and `-`. Every post is checked before the database is
+selected, so one bad file or a repeated slug publishes nothing (SEC-045). The ingest CLI
 (`apps/backend/src/bin/ingest.rs`, feature `ingest`) renders markdown with
 pulldown-cmark and upserts by slug — idempotent, `post_id`/`created_at` preserved.
 Each post is stored twice: `content` (rendered HTML, what the pages display) and
