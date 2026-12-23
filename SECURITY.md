@@ -1691,7 +1691,7 @@ inherited URL before SOPS starts, and ingest stops because no database is config
 
 ### SEC-036 — Request telemetry retains URL query values
 
-**Severity:** Medium · **Status:** Fixed in code 2026-12-09 · **Where:** `apps/backend/src/telemetry.rs:69,84`, `apps/backend/src/http.rs:123`
+**Severity:** Medium · **Status:** Fixed 2026-12-09, live since `v1.0.0` · **Where:** `apps/backend/src/telemetry.rs:69,84`, `apps/backend/src/http.rs:123`
 
 **Finding and verification.** The INFO request event logs the whole percent-decoded `Referer`. Same-origin
 referrers can include a previous page's query, so private search terms or tokens in a URL can reach CloudWatch.
@@ -1705,7 +1705,7 @@ INFO and DEBUG output for synthetic private URL components and checks the retain
 
 ### SEC-037 — Origin refusals log unverified viewer identity
 
-**Severity:** Low · **Status:** Fixed in code 2026-12-09 · **Where:** `apps/backend/src/http.rs:113,124`, `apps/backend/src/telemetry.rs:64`
+**Severity:** Low · **Status:** Fixed 2026-12-09, live since `v1.0.0` · **Where:** `apps/backend/src/http.rs:113,124`, `apps/backend/src/telemetry.rs:64`
 
 **Finding and verification.** The access logger extracts the viewer IP and geography before the origin gate
 runs. A direct request that reaches the function and receives a 403 can therefore supply the identity recorded
@@ -1718,7 +1718,7 @@ gate-disabled traffic omits those fields. A verified request retains them, inclu
 
 ### SEC-038 — The SDK logging ceiling can be overridden by a more specific filter
 
-**Severity:** Low · **Status:** Fixed in code 2026-12-09 · **Where:** `apps/backend/src/telemetry.rs:25,35`
+**Severity:** Low · **Status:** Fixed 2026-12-09, live since `v1.0.0` · **Where:** `apps/backend/src/telemetry.rs:25,35`
 
 **Finding and verification.** SEC-025 intends a hard WARN ceiling for credential-related SDK targets. The
 subscriber adds crate-level directives to the same `EnvFilter` as `RUST_LOG`. The locked `tracing-subscriber`
@@ -1759,7 +1759,7 @@ request that changes only the Dockerfile needs a local `docker build`.
 
 ### SEC-042 — Client text reached the database and the logs with no limit
 
-**Severity:** Medium · **Status:** Fixed in code 2026-12-23 · **Where:** `apps/backend/src/http.rs`,
+**Severity:** Medium · **Status:** Fixed 2026-12-23, live since `v1.0.0` · **Where:** `apps/backend/src/http.rs`,
 `apps/backend/src/telemetry.rs`, `crates/bc-blog/src/domain/model.rs`
 
 **Finding.** Nothing limited a request body or a post slug. A slug that the database rejects was written whole to the
@@ -1786,7 +1786,7 @@ with no declared length answers 500 instead of 413. The Lambda Web Adapter decla
 
 ### SEC-043 — A URL that the router cannot decode panicked its request
 
-**Severity:** Low · **Status:** Fixed in code 2026-12-23 · **Where:** `apps/backend/src/http.rs`
+**Severity:** Low · **Status:** Fixed 2026-12-23, live since `v1.0.0` · **Where:** `apps/backend/src/http.rs`
 
 **Finding.** `leptos_router` 0.8.10 decodes route parameters and query values twice and unwraps the UTF-8 result. A path
 that is not UTF-8 after either round, or a query value that is not after the second, panicked its request task. The
@@ -1811,7 +1811,7 @@ does, remove the 400 middleware, which also refuses a harmless `?q=50%25ab`. Kee
 
 ### SEC-044 — Refused asset requests left no log event
 
-**Severity:** Low · **Status:** Fixed in code 2026-12-23 · **Where:** `apps/backend/src/telemetry.rs`
+**Severity:** Low · **Status:** Fixed 2026-12-23, live since `v1.0.0` · **Where:** `apps/backend/src/telemetry.rs`
 
 **Finding.** SEC-025 mounts the origin gate inside the access log "so a refusal is logged". The access log skipped
 `/pkg/` and `/favicon.ico` before it knew the status, so a direct call to the Function URL on those paths got its 403
@@ -1846,7 +1846,7 @@ running the command again repairs it.
 
 ### SEC-040 — The release build ran a `wasm-opt` that nothing verified
 
-**Severity:** Medium · **Status:** Fixed in code 2026-12-23 · **Where:** `Dockerfile`
+**Severity:** Medium · **Status:** Fixed 2026-12-23, live since `v1.0.0` · **Where:** `Dockerfile`
 
 **Finding.** SEC-006 and SEC-014 extend the chain of custody to the cargo-leptos binary. cargo-leptos 0.2.46 then looks
 for `wasm-opt` on the PATH and, when there is none, downloads it from a Binaryen release, checks no hash and runs it as
@@ -1867,7 +1867,7 @@ cargo-leptos.
 
 ### SEC-046 — Releases were built without `--locked`, by a floating compiler
 
-**Severity:** Low · **Status:** Fixed in code 2026-12-23 · **Where:** `Dockerfile`, `Makefile`
+**Severity:** Low · **Status:** Fixed 2026-12-23, live since `v1.0.0` · **Where:** `Dockerfile`, `Makefile`
 
 **Finding.** The image build never passed `--locked`, although SEC-022 and SEC-024 said it did. cargo-leptos starts with an
 unlocked `cargo metadata`, so a `Cargo.lock` that lags behind a manifest is rewritten with versions that no audit saw.
@@ -1882,7 +1882,8 @@ corrected where they stand.
 
 **Verification.** The production image builds on arm64. Its log shows no toolchain download, no change to the lock and no
 `wasm-opt` download, so it covers SEC-040 as well. With one requirement raised and the lock left alone, the build stops
-at the new line, "cannot update the lock file". The amd64 build runs with the next release.
+at the new line, "cannot update the lock file". The amd64 build of `v1.0.0` shows the same: both tools matched their
+hashes, and nothing else was downloaded unchecked.
 
 **Follow-ups.** A new Rust patch release now arrives with the base image's digest and no longer by itself. The dev image
 still follows the channel.
@@ -1915,7 +1916,7 @@ are in the shipped binary have no path that a visitor can reach:
 
 ### SEC-041 — The release was built by a BuildKit image that nothing pinned
 
-**Severity:** Medium · **Status:** Fixed in code 2026-12-23 · **Where:** `.github/workflows/publish-image.yml`
+**Severity:** Medium · **Status:** Fixed 2026-12-23, live since `v1.0.0` · **Where:** `.github/workflows/publish-image.yml`
 
 **Finding.** `setup-buildx-action` ran with no inputs and so pulled `moby/buildkit:buildx-stable-1`, a tag that moves. The
 container is privileged, starts after the job assumes the AWS role, and compiles the image that is deployed. The tag
@@ -1925,14 +1926,14 @@ SEC-006).
 **Change.** The builder is BuildKit v0.35.2 by version and digest. That release is 13 days old and fixes nine advisories in
 v0.35.1, which built `v0.6.3`.
 
-**Verification.** A local builder created with the same option starts and reports v0.35.2. The first release with this
-change shows whether the runner pulls the same digest.
+**Verification.** A local builder created with the same option starts and reports v0.35.2. The release of `v1.0.0` pulled
+the same digest.
 
 **Follow-ups.** Dependabot does not read this pin. Check BuildKit in the Monday pass, beside `uv@` in `audit.yml`.
 
 ### SEC-049 — The AWS account id was printed in public release logs
 
-**Severity:** Low · **Status:** Fixed in code 2026-12-23 · **Where:** `.github/workflows/publish-image.yml`
+**Severity:** Low · **Status:** Fixed 2026-12-23, live since `v1.0.0` · **Where:** `.github/workflows/publish-image.yml`
 
 **Finding.** The registry host comes from a step output so that the id of the current account is never written in this
 repository. The run printed it anyway: ten lines of the `v0.6.3` log and the build record, an artifact that any
@@ -1940,14 +1941,15 @@ signed-in user can download. The id is an identifier and not a credential (SEC-0
 
 **Change.** `configure-aws-credentials` masks the id, and the build record is no longer uploaded.
 
-**Verification.** Pending the next release: the log has to show the mask, and the deploy has to work with it.
+**Verification.** The log of `v1.0.0` (run 51336823922) shows the registry host with the mask and has no 12-digit number.
+The run left no artifact, and the deploy worked.
 
 **Follow-ups.** The twelve build records from `v0.5.3` to `v0.6.3` and the old logs stay readable until they expire
 after 90 days or the owner deletes them.
 
 ### SEC-047 — A release tag got AWS credentials before anything checked it
 
-**Severity:** Low · **Status:** Fixed in code 2026-12-23 · **Where:** `.github/workflows/publish-image.yml`,
+**Severity:** Low · **Status:** Fixed 2026-12-23, live since `v1.0.0` · **Where:** `.github/workflows/publish-image.yml`,
 `scripts/verify_release_tag.sh`
 
 **Finding.** SEC-008 made signed tags half of the release gate, but no step read the signature, the tag object or the
@@ -1961,7 +1963,8 @@ calls the `working-tree` job of SEC-039, `cargo audit` included. Only `build-pus
 both. No checkout keeps its credentials.
 
 **Verification.** `make check/release` runs the script on six cases with a stand-in for GitHub. Against the real tags it
-accepts `v0.5.0`, `v0.6.2` and `v0.6.3`, and refuses the unsigned `v0.4.3` and a commit that is not on `main`.
+accepts `v0.5.0`, `v0.6.2` and `v0.6.3`, and refuses the unsigned `v0.4.3` and a commit that is not on `main`. In the
+release of `v1.0.0`, `build-push` started only after both jobs had passed.
 
 **Follow-ups.** A tag brings its own workflow file, so this stops mistakes and not an attacker who can create tags. The
 rulesets of SEC-008 and SEC-054 decide who can. A crate that is yanked with no replacement now blocks a release. To
@@ -1969,7 +1972,7 @@ release anyway, add `[yanked] enabled = false` to `.cargo/audit.toml` with an en
 
 ### SEC-048 — A release that did not serve was reported as a success
 
-**Severity:** Low · **Status:** Fixed in code 2026-12-23 · **Where:** `.github/workflows/publish-image.yml`,
+**Severity:** Low · **Status:** Fixed 2026-12-23, live since `v1.0.0` · **Where:** `.github/workflows/publish-image.yml`,
 `scripts/deploy_lambda.sh`
 
 **Finding.** The deploy compared configuration values and moved `latest`. The server exits at startup when its
@@ -1984,7 +1987,7 @@ puts the image back when the run is cancelled while the script works.
 **Verification.** `make check/release` runs eight cases with stand-ins for AWS and the site, among them a cached error,
 the page of another release, a site that never answers and a restore that fails. Without the restore, three of them
 fail. With the same stand-ins, stopping the script while it polled left the new image, and the second step put the old
-one back.
+one back. On `v1.0.0` the script saw the stamp on the site before `latest` moved. No real release has needed the restore.
 
 **Follow-ups.** If the runner itself is lost during the check, nobody restores the image: do it by hand before the next
 release, which would otherwise take the broken image as its previous one. The previous image has to work with the new
@@ -2090,8 +2093,7 @@ why the last deployment is recorded here.
 
 ## Open findings
 
-**Pending on 2026-12-23:** SEC-055 waits for the owner's decision. SEC-036 to SEC-038, SEC-040 to SEC-044 and SEC-046
-to SEC-050 are fixed in code and reach production, or the release workflow, with the next version tag.
+**Pending on 2026-12-23:** SEC-055 waits for the owner's decision.
 
 SEC-026 closed with `v0.6.2`, and SEC-024 with SEC-028. Every finding of the 2026-08-23 audit
 (SEC-001 … SEC-012) plus SEC-013 … SEC-016 and SEC-018 … SEC-032 is Fixed above, and SEC-017 is
