@@ -1,6 +1,7 @@
 services:
   postgres:
-    image: postgres:18-alpine
+    # The digest is what is pulled (SECURITY.md SEC-050); Dependabot bumps both.
+    image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
     container_name: kenespartadev-db
     environment:
       - POSTGRES_USER=blog

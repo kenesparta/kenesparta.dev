@@ -348,13 +348,14 @@ The navigation bar (StickyNavBar) is conditionally rendered on all pages except 
 ### Docker Deployment
 
 Multi-stage Dockerfile (build context = workspace root):
-1. **Builder stage**: Uses `rust:1.100-alpine3.24`, installs cargo-leptos, `COPY . .`, builds the CSS bundle, runs
+1. **Builder stage**: Uses `rust:1.100-alpine3.24` and the toolchain inside it, installs cargo-leptos and `wasm-opt`
+   from pinned hashes (SEC-040), `COPY . .`, checks `Cargo.lock` (SEC-046), builds the CSS bundle, runs
    `cargo leptos build --release --precompress` with `LEPTOS_HASH_FILES=true`: the bundle is named after its contents
    (`pkg/kenespartadev.<hash>.{css,js,wasm}`, the hashes in `hash.txt`) and every file gets a `.br`/`.gz` beside it
 2. **Runtime stage**: `scratch` plus Alpine's `musl`, `libgcc`, `ca-certificates-bundle` and their apk database (the
    binary links musl dynamically, so ECR's scan sees the C library that runs; no OpenSSL, no shell), copies the
    `backend` binary, `hash.txt` **beside it** (leptos reads it from the executable's directory) and `kdevsite/`, adds
-   the Lambda Web Adapter, sets `LEPTOS_HASH_FILES=true`, runs as non-root (UID 65532). `caching.rs` then gives `/pkg/*` a year and `immutable`, which is also what lets personal-infra's edge
+   the Lambda Web Adapter from its own stage (SEC-050), sets `LEPTOS_HASH_FILES=true`, runs as non-root (UID 65532). `caching.rs` then gives `/pkg/*` a year and `immutable`, which is also what lets personal-infra's edge
    cache it (its §5.16); `public/` gets a day, rendered pages nothing. Under `cargo leptos watch` the names are not
    hashed and `/pkg/*` is `no-cache`, so the two can never disagree
 
