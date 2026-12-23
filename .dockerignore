@@ -6,8 +6,8 @@ node_modules/
 secrets/
 .claude/
 .gitignore
-.env
-.env.*
+**/.env
+**/.env.*
 *.md
 apps/backend/end2end/
 tf/

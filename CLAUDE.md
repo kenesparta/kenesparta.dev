@@ -117,7 +117,7 @@ dependency for an advisory — and read it before changing any of those.
 │   ├── workflows/         # working-tree.yml (every PR), publish-image.yml (release), audit.yml (advisories)
 │   ├── working-tree/      # guard.py (branch, title, commit grammar) + check.sh, security.sh
 │   └── CODEOWNERS · BRANCH_TEMPLATE.md · issue and pull request templates
-├── scripts/               # security_lint.py (SEC-033..035), the release scripts (SEC-047, SEC-048) and their test
+├── scripts/               # security_lint.py (SEC-033..035, SEC-052), the release scripts (SEC-047, SEC-048) and their test
 └── Makefile               # Build shortcuts (incl. secrets* and blog/* targets)
 ```
 

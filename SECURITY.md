@@ -2000,6 +2000,27 @@ file stops the run and leaves the second untouched. The real files were not open
 change the values too. `secrets/prod.enc.env` still holds the `DATABASE_URL` of the host destroyed on 2026-11-27, and
 SEC-025 planned to remove it.
 
+### SEC-052 — Nothing stopped a plaintext secret from being committed
+
+**Severity:** Low · **Status:** Fixed 2026-12-23 · **Where:** `.gitignore`, `.dockerignore`, `scripts/security_lint.py`,
+GitHub → Settings → Advanced Security
+
+**Finding.** `.gitignore` covered two names for a decrypted file. A `.env`, a decrypted copy under another name or an age key
+would have been committed to a public repository without a warning. `.dockerignore` matched dotenv files only at the
+root of the context, so `apps/backend/.env` reached a build layer. Secret scanning and push protection were off. The
+review searched the full history and found no leaked secret.
+
+**Change.** Everything under `secrets/` is ignored except `*.enc.env`, and so are dotenv, key and PEM files anywhere. Nested
+dotenv files stay out of the image build. `make security/lint` checks nine such names and that every value in the
+tracked secret files is encrypted. Secret scanning and push protection are on.
+
+**Verification.** With the old rules the lint names eight of the nine files. With a plaintext value in a tracked secret file
+it names the variable and not the value. The settings read back as enabled, with no open
+alert shortly after. GitHub does not show whether its first scan of the history had finished.
+
+**Follow-ups.** GitHub recognises tokens of known providers. It does not recognise a database URL or this repository's
+post-quantum age keys, so the ignore rules are the control for those.
+
 ## Open findings
 
 SEC-026 closed with `v0.6.2`, and SEC-024 with SEC-028. Every finding of the 2026-08-23 audit
