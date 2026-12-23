@@ -64,10 +64,9 @@ dependency for an advisory — and read it before changing any of those.
   local tooling (dev server, local ingest). Production has no database secret at all, and the function's only
   secret, `ORIGIN_SECRET`, comes from personal-infra's Terraform
 - **Containerization**: Docker (multi-stage build on Alpine → `scratch` runtime with musl, libgcc and the CA bundle)
-- **CI/CD**: GitHub Actions (`publish-image.yml`) — on `vX.Y.Z` tags, assumes the OIDC role
-  `github-actions-ecr-push-kenespartadev`, builds the image (`provenance: false`), pushes
-  `<registry>/kenespartadev:vX.Y.Z` + `:latest` to private ECR, then runs `aws lambda update-function-code` with the
-  pushed digest. That last step is the deploy
+- **CI/CD**: GitHub Actions — `working-tree.yml` checks every pull request. On a `vX.Y.Z` tag `publish-image.yml` checks
+  the tag and its commit, builds the image, pushes it to private ECR as `vX.Y.Z`, waits for the scan, points the function
+  at the pushed digest (that step is the deploy), checks the site, and only then moves `latest`. See *CI/CD Pipeline*
 
 ## Repository Structure
 
@@ -127,7 +126,10 @@ dependency for an advisory — and read it before changing any of those.
 
 **Prerequisites:**
 - Rust toolchain per `rust-toolchain.toml` (1.100 + wasm32 target)
-- cargo-leptos: `cargo install cargo-leptos --locked`
+- cargo-leptos 0.2.46, the Dockerfile's version: `cargo install cargo-leptos --version 0.2.46 --locked` (add
+  `--root <dir>` when another project needs a newer one). 0.3.x downloads the wasm-bindgen CLI unverified (SEC-014).
+  Release builds on the host also need Binaryen on the PATH, or cargo-leptos downloads `wasm-opt` unverified (SEC-040)
+- cargo-audit, for `make security`
 - uv (for the e2e tests); browser once per Playwright version:
   `cd apps/backend/end2end && uv run --locked playwright install chromium`
 
@@ -181,7 +183,8 @@ secret (SECURITY.md SEC-025). The target reads two things from `../personal-infr
 (`PUBLISH_INFRA`), the repository that owns them: the SSO profile in its
 `terraform/.env` and the `blog` cluster endpoint in its `dsql_endpoints` output. It then
 runs `ingest` as **`blog_owner`**, the schema's owner, to which personal-infra's
-`make dsql/roles` maps both your SSO role and CI's push role. DSQL has no `SET ROLE`, so
+`make dsql/roles` maps your SSO role. CI's push role lost that mapping on 2026-11-27 and
+cannot connect to the cluster (personal-infra SEC-11). DSQL has no `SET ROLE`, so
 connecting as the role is the only way to own what a migration creates: a table created
 by `blog_owner` inherits the grant that lets the function's `blog_app` read it.
 `blog/build` still compiles the binary first with no secret in its environment (SEC-001),
@@ -281,8 +284,9 @@ docker build -t kenespartadev .   # build context is the workspace root
 ```
 
 The root `docker-compose.yml` (and `make prod/run`) exists only to smoke-test the
-production image locally. Production does not use compose: the image runs as the
-Lambda function `blog`.
+production image locally, against the dev database (start it first:
+`docker compose -f docker-compose.dev.yml up -d postgres`). Production does not use
+compose: the image runs as the Lambda function `blog`.
 
 ### Infrastructure (../personal-infra)
 
@@ -388,7 +392,9 @@ CloudWatch group `/kenesparta/blog` through the function's `logging_config`. Dat
 
 ### Changes and pull requests
 
-Every change reaches `main` through a pull request with a green `working-tree` check (SECURITY.md SEC-039):
+Every change reaches `main` through a pull request. The ruleset `Protect main` has no bypass, so direct and forced pushes
+are refused for the owner too (SECURITY.md SEC-054). `working-tree` runs on each pull request (SEC-039). Merge only when
+it is green: GitHub does not require it until SEC-054 closes.
 
 ```bash
 git switch --no-track -c fix/123-short-description origin/main
@@ -404,15 +410,17 @@ in `.github/BRANCH_TEMPLATE.md`. The parts of `make check` are independent (`mak
 GitHub Actions (`.github/workflows/publish-image.yml`), on version tags:
 
 ```bash
-git tag v1.0.0 -m v1.0.0 && git push origin v1.0.0   # signed: tag.gpgSign=true (SEC-008)
+git tag -s v1.0.0 -m v1.0.0 && git push origin v1.0.0   # -s signs, or creates no tag (SEC-008)
 ```
 
-Release tags are annotated and GPG-signed (`tag.gpgSign` is set in this repo's git
-config — the `-m` is required, a bare `git tag vX.Y.Z` opens the editor), and a
-GitHub tag ruleset (`protect-release-tags`) restricts creating/moving/deleting
-`v*` tags to repository admins. Pushing a `v*` tag IS the deploy, so those two
-controls are the release gate — and, because the push role trusts only
-`refs/tags/v*`, the gate on CI's AWS access too.
+Release tags are annotated and GPG-signed. Keep the `-s`: a new clone does not have
+`tag.gpgSign`, and an unsigned tag is refused and uses up its version number. The GitHub
+ruleset `protect-release-tags` (21245040) lets only repository admins create `v*` tags,
+and `Lock release tags` lets nobody move or delete one, so a bad release moves on to the
+next version (SEC-054). personal-infra's release tooling checks 21245040 by id: keep its
+three rules, its `refs/tags/v*` pattern and its empty exclude list. Pushing a `v*` tag IS
+the deploy, so the signature and these rulesets are the release gate — and, because the
+push role trusts only `refs/tags/v*`, the gate on CI's AWS access too.
 
 The workflow has three jobs (SEC-047, SEC-048):
 
@@ -428,7 +436,8 @@ previous image has to work with the new schema, since `make blog/publish` runs b
 tests both scripts against stand-ins.
 
 `build-push` assumes `github-actions-ecr-push-kenespartadev` over GitHub OIDC — trusted only from this repo's
-`refs/tags/v*`, allowed to push to that one repository and to update the code of that one function — so there is no
+`refs/tags/v*`, allowed to push to that one repository, to update the code of that one function and to read its
+configuration, `ORIGIN_SECRET` included (rotate it after a compromised release session) — so there is no
 stored AWS key; the only repository secret is the role's ARN, `AWS_ECR_PUSH_ROLE_ARN` (set from `make output
 NAME=ecr_push_role_arns` in personal-infra). Do not add an `environment:` to that job: it changes the OIDC subject and
 the role refuses it. The registry host is `amazon-ecr-login`'s `registry` output, never a literal in this repo, and the

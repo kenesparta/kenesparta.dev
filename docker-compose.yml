@@ -7,12 +7,16 @@ services:
     ports:
       # Local smoke test only — loopback (SECURITY.md SEC-009).
       - "127.0.0.1:3000:3000"
+    # The dev database, through the host (docker-compose.dev.yml publishes it on
+    # loopback). Without a database the server stops at startup.
+    environment:
+      - DATABASE_URL=postgres://blog:blog@host.docker.internal:5432/blog
     restart: unless-stopped
     networks:
       - app-network
     # No healthcheck: the `scratch` runtime has no curl, no shell, nothing to
     # probe with — the old curl-based check reported "unhealthy" forever.
-    # Health in production is CloudFront/Caddy's concern (personal-infra).
+    # In production the release checks the home page (SECURITY.md SEC-048).
 
 networks:
   app-network:

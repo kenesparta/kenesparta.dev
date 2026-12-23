@@ -393,8 +393,8 @@ this repository — no workflow has referenced the role since SEC-002 deleted `A
 **Verification.** Before: enumerating all roles whose trust policy names
 `token.actions.githubusercontent.com` found exactly the two above, with this repository present
 only on `github-actions-ecr-ecs-deploy`. Plan reviewed: the only diff is the two removed `sub`
-lines. After: confirmed against live AWS on 2026-08-31 (SSO profile
-`AdministratorAccess-711387133796`, account 711387133796).
+lines. After: confirmed against live AWS on 2026-08-31 (the SSO
+administrator profile of the old account, closed in November 2026).
 `aws iam get-role --role-name github-actions-ecr-ecs-deploy` returns a trust policy whose `sub`
 list is exactly `repo:kenesparta/typst-resume:ref:refs/heads/main` and
 `…:ref:refs/tags/*` — the two `kenesparta.dev` entries are gone. The Before sweep was re-run over
@@ -1384,7 +1384,8 @@ properties change with it:
   it before any request once it is ten minutes old (personal-infra G52).
   - The function connects as `blog_app`, which may only `SELECT`.
   - `make blog/publish` connects as `blog_owner`, mapped by `AWS IAM GRANT` to the owner's SSO role
-    and to CI's push role. DSQL refuses `SET ROLE`, so each caller is its own role.
+    and to CI's push role. DSQL refuses `SET ROLE`, so each caller is its own role. *(2026-11-27:
+    personal-infra revoked CI's mapping, and that role can no longer connect.)*
   - No database password exists for production any more, and the SSH tunnel is gone.
 - **Migrations run only from `ingest`.** The baseline is one DDL statement, `-- no-transaction`,
   with locking off, because DSQL has no advisory locks. The web server never migrates.
@@ -1933,16 +1934,16 @@ change shows whether the runner pulls the same digest.
 
 **Severity:** Low · **Status:** Fixed in code 2026-12-23 · **Where:** `.github/workflows/publish-image.yml`
 
-**Finding.** The registry host comes from a step output so that the account id is never written in this repository. The run
-printed it anyway: ten lines of the `v0.6.3` log and the build record, an artifact that any signed-in user can download.
-The id is an identifier and not a credential (SEC-002 says the same of the role's ARN).
+**Finding.** The registry host comes from a step output so that the id of the current account is never written in this
+repository. The run printed it anyway: ten lines of the `v0.6.3` log and the build record, an artifact that any
+signed-in user can download. The id is an identifier and not a credential (SEC-002 says the same of the role's ARN).
 
 **Change.** `configure-aws-credentials` masks the id, and the build record is no longer uploaded.
 
 **Verification.** Pending the next release: the log has to show the mask, and the deploy has to work with it.
 
-**Follow-ups.** The twelve build records from `v0.5.3` to `v0.6.3` and the old logs stay readable until they expire after
-90 days or the owner deletes them.
+**Follow-ups.** The twelve build records from `v0.5.3` to `v0.6.3` and the old logs stay readable until they expire
+after 90 days or the owner deletes them.
 
 ### SEC-047 — A release tag got AWS credentials before anything checked it
 
@@ -2036,7 +2037,61 @@ finished.
 **Follow-ups.** GitHub recognises tokens of known providers. It does not recognise a database URL or this repository's
 post-quantum age keys, so the ignore rules are the control for those.
 
+### SEC-053 — The README contradicted the security controls
+
+**Severity:** Low · **Status:** Fixed 2026-12-23 · **Where:** `README.md`, `CLAUDE.md`, `docker-compose.yml`
+
+**Finding.** The README described the deployment that was retired in November. It said that CI holds the age private key
+(SEC-002 deleted it), that the server migrates at startup (SEC-025 made `ingest` the only migrator) and that publishing
+opens an SSH tunnel. Someone following it could tag a release before its migration had run. It installed cargo-leptos
+with no version, and the current one downloads tools that SEC-014 keeps out of the build. It also said that the CI role
+can push images "and nothing else", while the role can update the function's code, which is a deploy.
+
+**Change.** The README describes the current deployment, the order of a migration and its release, the pull request flow
+and what the CI role can do, reading `ORIGIN_SECRET` included. `CLAUDE.md` no longer says that the CI role can write to
+the database. `docker-compose.yml` names the dev database, without which the image stopped at startup. Both files pin
+cargo-leptos to the Dockerfile's version and name the tools that it would otherwise download without a check.
+
+**Verification.** A search for the retired terms finds none in the README. cargo-leptos 0.2.46 installs from source on
+macOS with Rust 1.100.1. The image starts from the compose file and reaches a local Postgres.
+
+### SEC-054 — `main` was unprotected and an administrator could move a release tag
+
+**Severity:** Low · **Status:** Pending, until the check is required · **Where:** GitHub → Settings → Rules, `.github/`
+
+**Finding.** `main` had no rule: direct pushes, force pushes and merges with failed checks all worked, and one pull request
+was merged on 2026-12-07 while the audit was red. `protect-release-tags` (SEC-008) lets an administrator bypass all of
+it, so a published tag could be moved or deleted. Its pattern `v*` stops at a slash, so nested tags were outside it.
+
+**Change.** Applied on 2026-12-23:
+- `Protect main` (30294471), with no bypass: a pull request with resolved threads, no deletion, no force push.
+- `Lock release tags` (30294466), with no bypass: nobody moves or deletes a `v*` tag.
+- `protect-release-tags` (21245040) also covers nested tags. Its id, its three rules and `refs/tags/v*` stay, because the
+  release tooling in personal-infra checks them.
+- Templates, `CODEOWNERS` and a guard for branch names, titles and commits (SEC-039).
+
+**Verification.** The three rulesets were read back from the API after the change. No tag was moved to test them.
+
+**Follow-ups.**
+- Once `working-tree` has run on `main`, require it there on an up-to-date branch.
+- An administrator's token can still edit the rulesets. With one maintainer no review is required.
+
+### SEC-055 — A GitHub Pages site from 2025 is still published
+
+**Severity:** Low · **Status:** Pending the owner's decision · **Where:** GitHub → Settings → Pages
+
+**Finding.** `v0.0.4` published the site to GitHub Pages on 2025-10-22, and that was its last deployment. The site and the
+`github-pages` environment are still active. No workflow updates them, and the page has none of the current headers or
+fixes. It has no custom domain and no path to AWS.
+
+**Change.** None yet. Unpublishing the site and deleting the environment removes its deployment history from GitHub, which is
+why the last deployment is recorded here.
+
 ## Open findings
+
+**Pending on 2026-12-23:** SEC-054 waits for the `working-tree` workflow to reach `main`, and SEC-055 for the owner's
+decision. SEC-036 to SEC-038, SEC-040 to SEC-044 and SEC-046 to SEC-050 are fixed in code and reach production, or
+the release workflow, with the next version tag.
 
 SEC-026 closed with `v0.6.2`, and SEC-024 with SEC-028. Every finding of the 2026-08-23 audit
 (SEC-001 … SEC-012) plus SEC-013 … SEC-016 and SEC-018 … SEC-032 is Fixed above, and SEC-017 is
