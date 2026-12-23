@@ -1908,6 +1908,23 @@ are in the shipped binary have no path that a visitor can reach:
 **Follow-ups.** Dependabot reports new versions, not advisories. Review the verdict with the first adapter release after
 1.1.0, which should carry the `serde_json` fix that upstream merged on 2026-12-11.
 
+### SEC-041 — The release was built by a BuildKit image that nothing pinned
+
+**Severity:** Medium · **Status:** Fixed in code 2026-12-23 · **Where:** `.github/workflows/publish-image.yml`
+
+**Finding.** `setup-buildx-action` ran with no inputs and so pulled `moby/buildkit:buildx-stable-1`, a tag that moves. The
+container is privileged, starts after the job assumes the AWS role, and compiles the image that is deployed. The tag
+moved on 2026-12-10, the day after `v0.6.3`. The actions and base images were already pinned by digest (SEC-003,
+SEC-006).
+
+**Change.** The builder is BuildKit v0.35.2 by version and digest. That release is 13 days old and fixes nine advisories in
+v0.35.1, which built `v0.6.3`.
+
+**Verification.** A local builder created with the same option starts and reports v0.35.2. The first release with this
+change shows whether the runner pulls the same digest.
+
+**Follow-ups.** Dependabot does not read this pin. Check BuildKit in the Monday pass, beside `uv@` in `audit.yml`.
+
 ## Open findings
 
 SEC-026 closed with `v0.6.2`, and SEC-024 with SEC-028. Every finding of the 2026-08-23 audit
