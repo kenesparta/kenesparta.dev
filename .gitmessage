@@ -1,0 +1,10 @@
+# type(scope): imperative summary
+# Example first line
+# fix(export): keep the original file on write failure
+
+# Why is this change needed? Describe the effect and any tradeoff.
+
+# How did you check it? Include migration or rollback steps if relevant.
+
+# Refs: #123
+# BREAKING CHANGE: explain the required migration when applicable.

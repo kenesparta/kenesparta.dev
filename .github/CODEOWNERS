@@ -1,0 +1,8 @@
+# The files that decide what CI checks and what a release can do. With one
+# maintainer this asks for no second review; it names who must review the day
+# there is one.
+/.github/ @kenesparta
+/Makefile @kenesparta
+/scripts/ @kenesparta
+/Dockerfile @kenesparta
+/SECURITY.md @kenesparta

@@ -1,0 +1,22 @@
+name: Feature request
+description: Define a small, testable change.
+title: "feat: "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Who needs this and why?
+    validations:
+      required: true
+  - type: textarea
+    id: criteria
+    attributes:
+      label: Acceptance criteria
+      description: Give observable examples, including a failure case.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope, risks and rollout
+      description: Include compatibility, data changes and what can wait.
