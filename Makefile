@@ -78,10 +78,13 @@ blog/build:
 	  $${TMPDIR:+"TMPDIR=$$TMPDIR"} \
 	  cargo build --locked -p backend --no-default-features --features ingest --bin ingest
 
-## blog/ingest:   renderiza content/posts/*.md y hace upsert en la BD (ENV=dev|prod)
+## blog/ingest:   renderiza content/posts/*.md y hace upsert en la BD local
 ##                PRUNE=1 borra además los posts de la BD sin archivo .md (espejo exacto)
+# `env -u`: sops hands an empty --pristine environment to the shell as the whole
+# parent environment, so a file with no variables would select whatever database
+# the shell profile exports (SEC-035).
 blog/ingest: blog/build
-	sops exec-env --pristine "$(SECRETS)" \
+	env -u DATABASE_URL sops exec-env --pristine "$(SECRETS)" \
 	  'unset DSQL_ENDPOINT DSQL_USER DSQL_SCHEMA; exec "$(INGEST_BIN)" content/posts $(ingest_prune)'
 
 ## blog/publish:  publica los posts en PRODUCCIÓN (Aurora DSQL, personal-infra §5.22)

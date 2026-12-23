@@ -173,6 +173,7 @@ mod tests {
         tracing::info!(target: "aws_config::fixture", "sdk-info");
         tracing::debug!(target: "aws_config::fixture", "sdk-debug");
         tracing::warn!(target: "aws_config::fixture", "sdk-warn");
+        tracing::info!(target: "aws_runtime::fixture", "sdk-info");
         tracing::debug!("application-debug");
 
         let gate = OriginGate::from_values(Some("fixture".into()), None, true).expect("gate");
@@ -209,7 +210,10 @@ mod tests {
                     "--ignored",
                     "--nocapture",
                 ])
-                .env("RUST_LOG", format!("{level},aws_config::fixture=trace"))
+                .env(
+                    "RUST_LOG",
+                    format!("{level},aws_config::fixture=trace,aws_runtime::fixture=trace"),
+                )
                 .output()
                 .expect("run logging fixture");
             assert!(

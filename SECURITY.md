@@ -1641,6 +1641,10 @@ This establishes inheritance. It provides no evidence that a dependency collecte
 directory paths. The locked build succeeds and the synthetic credential checks pass for both recipes. This
 addresses environment inheritance. Local build dependencies still run with the developer’s filesystem access.
 
+**Review, 2026-12-23.** The lint compared the build's environment with seven known names, so a recipe that
+unset exactly those seven passed while everything else leaked. It now fails on any name outside the recipe's
+own allowlist, and a synthetic unlisted credential proves it.
+
 ### SEC-034 — Pruning can run without an affirmative choice or a complete inventory
 
 **Severity:** Medium · **Status:** Fixed in code 2026-12-09 · **Where:** `Makefile:79,99`, `apps/backend/src/bin/ingest.rs:135`,
@@ -1677,6 +1681,11 @@ both selectors reach the dev binary. The database selection and write path were 
 shell DSQL settings cannot override it. The recipe also clears DSQL selectors supplied by the file before
 starting ingest. The synthetic publishing lint covers a conflicting file endpoint and stale shell selectors with pruning
 both enabled and disabled and checks the production endpoint, schema, owner and absence of `DATABASE_URL`.
+
+**Review, 2026-12-23.** `--pristine` does not hold for a file with no variables: SOPS then leaves the parent
+environment in place. SEC-025 plans to empty `secrets/prod.enc.env`, and the shell profile exports a
+`DATABASE_URL`, so `ENV=prod` would have migrated and written to that database. The recipe now removes the
+inherited URL before SOPS starts, and ingest stops because no database is configured. The lint covers it.
 
 ### SEC-036 — Request telemetry retains URL query values
 
@@ -1718,6 +1727,10 @@ filter and emitted with a module-specific directive. A WARN control was emitted 
 **Change and verification.** The subscriber intersects the operator filter with an independent target-level WARN ceiling. The
 regression captures output from the production subscriber with a more specific SDK directive. It checks
 that SDK WARN survives, SDK INFO and DEBUG are suppressed, and application DEBUG follows the operator level.
+
+**Review, 2026-12-23.** The ceiling listed five crates and missed others that the SDK uses, such as
+`aws_runtime` and `aws_sdk_sso`. No credential was found in their output at the locked versions. The ceiling
+now covers every target that starts with `aws_`, so a crate that the SDK adds later is capped too.
 
 ### SEC-039 — Exercise publishing and telemetry regressions in CI
 

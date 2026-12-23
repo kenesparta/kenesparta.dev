@@ -24,20 +24,15 @@ use tracing_subscriber::prelude::*;
 /// The AWS SDK's crates, capped at `warn` whatever `RUST_LOG` says: at `info`
 /// `aws-config` logs the credentials it loaded — access key id and account id
 /// (SECURITY.md SEC-025). Credentials never belong in a log, debugging included.
-const AWS_SDK_TARGETS: [&str; 5] = [
-    "aws_config",
-    "aws_sdk_dsql",
-    "aws_sigv4",
-    "aws_smithy_runtime",
-    "aws_smithy_runtime_api",
-];
+/// `Targets` matches by prefix, so a crate the SDK adds later is capped too.
+const AWS_SDK_TARGETS: &str = "aws_";
 
 /// Install the global JSON subscriber. `RUST_LOG` filters; `info` when unset.
 pub fn init() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     let ceiling = Targets::new()
         .with_default(LevelFilter::TRACE)
-        .with_targets(AWS_SDK_TARGETS.map(|target| (target, LevelFilter::WARN)));
+        .with_target(AWS_SDK_TARGETS, LevelFilter::WARN);
     tracing_subscriber::registry()
         .with(filter)
         .with(ceiling)

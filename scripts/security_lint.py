@@ -17,6 +17,11 @@ BUILD_SECRETS = (
     "ORIGIN_SECRET_PREVIOUS",
     "SOPS_AGE_KEY",
 )
+# Everything the build may see: the recipe's allowlist and what the shell adds.
+BUILD_ALLOWED = {
+    "PATH", "HOME", "CARGO_HOME", "RUSTUP_HOME", "CARGO_TARGET_DIR", "TMPDIR",
+    "PWD", "OLDPWD", "SHLVL", "_",
+}
 STALE_DSQL = {
     "DSQL_ENDPOINT": "ambient.invalid",
     "DSQL_USER": "blog_owner",
@@ -47,6 +52,8 @@ shift
 if [ "$1" = --pristine ]; then
     shift
     [ "$#" = 2 ]
+    # sops leaves the parent environment in place when the file has no variables.
+    if [ -e sops.empty ]; then exec /bin/sh -c "$2"; fi
     # The local target must use the URL even if the file also defines DSQL.
     exec /usr/bin/env -i DATABASE_URL=lint-from-file DSQL_ENDPOINT=file.invalid \
         DSQL_USER=blog_owner DSQL_SCHEMA=blog /bin/sh -c "$2"
@@ -81,7 +88,7 @@ def check_recipes(work: Path, make: str) -> list[str]:
     makefile = work / "Makefile"
     shutil.copyfile(ROOT / "Makefile", makefile)
     environment = {
-        **dict.fromkeys(BUILD_SECRETS, "lint-only"),
+        **dict.fromkeys((*BUILD_SECRETS, "LINT_UNLISTED_CREDENTIAL"), "lint-only"),
         "PATH": str(tools),
         "LC_ALL": "C",
     }
@@ -90,48 +97,57 @@ def check_recipes(work: Path, make: str) -> list[str]:
         (None, {}), ("0", {}), ("false", {}), ("true", {}), ("0 1", {}), ("1", {}),
         (None, STALE_DSQL), ("0", STALE_DSQL), ("1", STALE_DSQL),
     )
-    for target in ("blog/ingest", "blog/publish"):
-        for prune, extra_env in cases:
-            scenario = f"PRUNE={prune or 'unset'}"
-            if extra_env:
-                scenario += ", inherited DSQL"
-            case = work / target / scenario
-            case.mkdir(parents=True)
-            (case / "target").symlink_to(work / "target", target_is_directory=True)
-            command = [
-                make, "-s", "-f", str(makefile), target,
-                "PUBLISH_PROFILE=lint", "PUBLISH_INFRA=unused",
-            ]
-            if prune is not None:
-                command.append(f"PRUNE={prune}")
-            result = subprocess.run(
-                command, cwd=case, env={**environment, **extra_env}, capture_output=True,
+    runs = [(target, *case, False) for target in ("blog/ingest", "blog/publish") for case in cases]
+    runs.append(("blog/ingest", None, STALE_DSQL, True))
+    for target, prune, extra_env, empty_file in runs:
+        scenario = f"PRUNE={prune or 'unset'}"
+        if extra_env:
+            scenario += ", inherited DSQL"
+        if empty_file:
+            scenario += ", empty secrets file"
+        case = work / target / scenario
+        case.mkdir(parents=True)
+        if empty_file:
+            (case / "sops.empty").touch()
+        (case / "target").symlink_to(work / "target", target_is_directory=True)
+        command = [
+            make, "-s", "-f", str(makefile), target,
+            "PUBLISH_PROFILE=lint", "PUBLISH_INFRA=unused",
+        ]
+        if prune is not None:
+            command.append(f"PRUNE={prune}")
+        result = subprocess.run(
+            command, cwd=case, env={**environment, **extra_env}, capture_output=True,
+        )
+        calls = lines(case / "calls")
+        label = f"{target} ({scenario})"
+        inherited = sorted(set(lines(case / "cargo.keys")) - BUILD_ALLOWED)
+        if inherited:
+            findings.add(f"SEC-033 {target} passes to Cargo: {', '.join(inherited)}")
+        # Refusing ambiguous selectors or unsupported flags before a write is safe.
+        if result.returncode and "ingest" not in calls and (extra_env or prune not in (None, "1")):
+            continue
+        if result.returncode or calls != ["cargo", "ingest"]:
+            findings.add(f"{label} did not build and then invoke the standalone ingest binary")
+            continue
+        args = lines(case / "cargo.args")
+        if "build" not in args or not {"--locked", "--frozen"}.intersection(args):
+            findings.add(f"SEC-001 {target} must compile ingest with a locked dependency graph")
+        actual = "--prune" in lines(case / "ingest.args")
+        if actual != (prune == "1"):
+            findings.add(f"SEC-034 {label} {'added' if actual else 'omitted'} --prune")
+        databases = set(lines(case / "ingest.db"))
+        if empty_file:
+            if databases:
+                findings.add("SEC-035 blog/ingest falls back to an inherited database when its file is empty")
+            continue
+        if target == "blog/ingest" and databases != {"url", "file-url"}:
+            findings.add("SEC-035 blog/ingest must select the database URL from its SOPS file")
+        if target == "blog/publish" and databases != {"dsql", "publish-db"}:
+            findings.add(
+                "SEC-035 blog/publish must select the configured blog cluster and owner "
+                "with DATABASE_URL unset"
             )
-            calls = lines(case / "calls")
-            label = f"{target} ({scenario})"
-            inherited = sorted(set(lines(case / "cargo.keys")).intersection(BUILD_SECRETS))
-            if inherited:
-                findings.add(f"SEC-033 {target} passes to Cargo: {', '.join(inherited)}")
-            # Refusing ambiguous selectors or unsupported flags before a write is safe.
-            if result.returncode and "ingest" not in calls and (extra_env or prune not in (None, "1")):
-                continue
-            if result.returncode or calls != ["cargo", "ingest"]:
-                findings.add(f"{label} did not build and then invoke the standalone ingest binary")
-                continue
-            args = lines(case / "cargo.args")
-            if "build" not in args or not {"--locked", "--frozen"}.intersection(args):
-                findings.add(f"SEC-001 {target} must compile ingest with a locked dependency graph")
-            actual = "--prune" in lines(case / "ingest.args")
-            if actual != (prune == "1"):
-                findings.add(f"SEC-034 {label} {'added' if actual else 'omitted'} --prune")
-            databases = set(lines(case / "ingest.db"))
-            if target == "blog/ingest" and databases != {"url", "file-url"}:
-                findings.add("SEC-035 blog/ingest must select the database URL from its SOPS file")
-            if target == "blog/publish" and databases != {"dsql", "publish-db"}:
-                findings.add(
-                    "SEC-035 blog/publish must select the configured blog cluster and owner "
-                    "with DATABASE_URL unset"
-                )
     return sorted(findings)
 
 
