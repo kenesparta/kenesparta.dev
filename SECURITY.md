@@ -1732,14 +1732,28 @@ that SDK WARN survives, SDK INFO and DEBUG are suppressed, and application DEBUG
 `aws_runtime` and `aws_sdk_sso`. No credential was found in their output at the locked versions. The ceiling
 now covers every target that starts with `aws_`, so a crate that the SDK adds later is capped too.
 
-### SEC-039 — Exercise publishing and telemetry regressions in CI
+### SEC-039 — Nothing on GitHub ran the regression tests
 
-**Severity:** Low · **Status:** Fixed in code 2026-12-09 · **Where:** `.github/workflows/security-checks.yml`
+**Severity:** Medium · **Status:** Fixed in code 2026-12-23 · **Where:** `.github/workflows/working-tree.yml`,
+`.github/working-tree/`, `Makefile`
 
-The existing dependency audits cover lockfiles. A separate read-only workflow now exercises the publishing
-recipes with synthetic inputs and runs the locked Rust workspace tests with the ingest feature on pull
-requests and pushes to main. Checkout uses the existing reviewed SHA with credential persistence disabled.
-Local verification covers both commands and actionlint. The first hosted run follows publication of the changes.
+**Finding.** GitHub ran the two dependency audits and nothing else, and those only when a manifest changed. The
+tests behind SEC-004, SEC-005, SEC-012 and SEC-025 never ran there. The change that replaced `chrono` (SEC-031)
+reached `v0.6.3` without a single check run. The review inverted the origin gate's comparison: the code compiled
+and `refuses_a_missing_or_wrong_header` failed, which GitHub would not have reported.
+
+**Change.** One job, `working-tree`, runs on every pull request and every push to `main`, with no path filter. It
+calls `make check` (lockfile, format, Clippy, the locked workspace tests with `ingest`, the wasm type check) and
+`make security` (the publishing lint of SEC-033 and `cargo audit`). It has `contents: read`, no secrets and no
+persisted checkout credentials, because it runs code from the pull request. A guard checks the branch name, the
+title and each commit subject. The publishing workflow can call the same job for a tag. It replaces the
+`security-checks.yml` that an unpublished branch carried.
+
+**Verification.** `python3 .github/working-tree/guard.py check` passes locally with 73 tests, and actionlint accepts
+the workflow. A telemetry test that failed locally stopped the whole command with a nonzero exit.
+
+**Follow-ups.** The Playwright suite needs a database and stays local. No check builds the Docker image, so a pull
+request that changes only the Dockerfile needs a local `docker build`.
 
 ## Open findings
 
@@ -1759,7 +1773,7 @@ here); and `paste`/`proc-macro-error2` remain `unmaintained` warnings arriving t
    `make security/lint` and the partial-inventory Rust test.
 2. **Telemetry protections implemented on 2026-12-09.** SEC-036 through SEC-038 are covered by captured
    JSON from the real router and subscriber at INFO and DEBUG.
-3. **CI regression checks implemented on 2026-12-09.** SEC-039 adds the publishing lint and locked Rust tests.
+3. **CI regression checks implemented on 2026-12-23.** SEC-039 runs them on every pull request.
 
 **Lint verification.** The publishing lint passed on a temporary copy with the three recipe fixes. Negative
 fixtures detected exposed build credentials, incorrect prune flags in either direction, a stale DSQL selector,

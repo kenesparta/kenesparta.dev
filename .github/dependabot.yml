@@ -2,6 +2,7 @@
 # commit SHAs and their `# vX.Y.Z` comments, Cargo.lock, the Playwright
 # lockfile, and the Docker base images. Everything is weekly and grouped so a
 # quiet week costs at most one PR per ecosystem; `audit.yml` runs on each PR.
+# The commit prefixes are types that .github/working-tree/guard.py accepts.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -9,6 +10,8 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    commit-message:
+      prefix: ci
     # SEC-003's week-old rule, enforced at the source (SEC-019): only propose
     # releases at least 7 days old. Security updates are not delayed.
     cooldown:
@@ -22,6 +25,8 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    commit-message:
+      prefix: deps
     # One PR for all semver-compatible bumps; a major bump gets its own PR
     # because it usually needs code changes (leptos, axum, sqlx…).
     groups:
@@ -40,6 +45,8 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    commit-message:
+      prefix: deps
     # Must match `exclude-newer = "7 days"` in pyproject.toml (SEC-018): a
     # release younger than that cannot be locked, so proposing one would only
     # produce a failing PR.
@@ -54,3 +61,5 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    commit-message:
+      prefix: build

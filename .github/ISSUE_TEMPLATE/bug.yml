@@ -1,0 +1,27 @@
+name: Bug report
+description: Report a reproducible failure using sanitized evidence.
+title: "fix: "
+body:
+  - type: markdown
+    attributes:
+      value: "Report vulnerabilities privately by email, as SECURITY.md describes. Never paste credentials or personal data."
+  - type: input
+    id: revision
+    attributes:
+      label: Affected tag or commit and environment
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Use minimal synthetic data.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual results
+      description: Include impact and the regression test that should catch this.
+    validations:
+      required: true

@@ -107,6 +107,29 @@ blog/publish: blog/build
 	AWS_PROFILE='$(PUBLISH_PROFILE)' DSQL_ENDPOINT="$$endpoint" DSQL_USER=blog_owner DSQL_SCHEMA=blog \
 	  env -u DATABASE_URL "$(INGEST_BIN)" content/posts $(ingest_prune)
 
-.PHONY: security/lint
+.PHONY: check check/lock check/format check/lint check/test check/wasm security security/lint
+# What CI runs through .github/working-tree/ (SEC-039). The parts do not depend
+# on each other, so each can run alone with its own CARGO_TARGET_DIR.
+check: check/lock check/format check/lint check/test check/wasm ## Run every code check
+
+check/lock: ## Fail when Cargo.lock does not match the manifests
+	cargo metadata --locked --format-version 1 > /dev/null
+
+check/format:
+	cargo fmt --all --check
+
+check/lint:
+	cargo clippy --locked --workspace --all-targets --features backend/ingest -- -D warnings
+
+# The shell profile exports a DATABASE_URL, and no test may use it.
+check/test:
+	env -u DATABASE_URL -u DSQL_ENDPOINT cargo test --locked --workspace --features backend/ingest
+
+check/wasm:
+	cargo check --locked -p backend --features hydrate --target wasm32-unknown-unknown
+
+security: security/lint ## Audit the locked crates and check the publish safeguards
+	cargo audit --deny yanked --deny unsound
+
 security/lint: ## Check publish safeguards with synthetic credentials and a stub ingest binary
 	python3 scripts/security_lint.py

@@ -113,7 +113,11 @@ dependency for an advisory — and read it before changing any of those.
 │       ├── Cargo.toml        # Leptos config (output-name, site-root, bin-target, …)
 │       └── ...
 ├── Dockerfile             # Multi-stage build (builds from apps/backend, `scratch` runtime)
-├── .github/workflows/     # publish-image.yml (ECR) + audit.yml
+├── .github/
+│   ├── workflows/         # working-tree.yml (every PR), publish-image.yml (release), audit.yml (advisories)
+│   ├── working-tree/      # guard.py (branch, title, commit grammar) + check.sh, security.sh
+│   └── CODEOWNERS · BRANCH_TEMPLATE.md · issue and pull request templates
+├── scripts/               # security_lint.py: the publishing safeguards (SEC-033..035)
 └── Makefile               # Build shortcuts (incl. secrets* and blog/* targets)
 ```
 
@@ -378,6 +382,19 @@ missing permission rather than the gate (personal-infra G46).
 The function holds no state. Data is in Aurora DSQL, backed up daily by AWS Backup with 35 days kept; logs go to the
 CloudWatch group `/kenesparta/blog` through the function's `logging_config`. Database administration is
 `make dsql/connect DB=blog` in personal-infra: an admin `psql` with an IAM token.
+
+### Changes and pull requests
+
+Every change reaches `main` through a pull request with a green `working-tree` check (SECURITY.md SEC-039):
+
+```bash
+git switch --no-track -c fix/123-short-description origin/main
+python3 .github/working-tree/guard.py check    # what CI runs: make check + make security
+```
+
+Branches are `type/kebab-case`. The pull request title and every commit are `type(scope): summary`, with the types
+in `.github/BRANCH_TEMPLATE.md`. The parts of `make check` are independent (`make check/lint`, `make check/test`,
+`make check/wasm`), and each can run alone with its own `CARGO_TARGET_DIR`. `make security` needs `cargo-audit`.
 
 ### CI/CD Pipeline
 
