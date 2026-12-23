@@ -1940,6 +1940,47 @@ The id is an identifier and not a credential (SEC-002 says the same of the role'
 **Follow-ups.** The twelve build records from `v0.5.3` to `v0.6.3` and the old logs stay readable until they expire after
 90 days or the owner deletes them.
 
+### SEC-047 — A release tag got AWS credentials before anything checked it
+
+**Severity:** Low · **Status:** Fixed in code 2026-12-23 · **Where:** `.github/workflows/publish-image.yml`,
+`scripts/verify_release_tag.sh`
+
+**Finding.** SEC-008 made signed tags half of the release gate, but no step read the signature, the tag object or the place
+of the commit on `main`. Nothing ran the tests or `cargo audit` on the tagged commit, and ECR's scan reads four Alpine
+packages and none of the Rust crates. `v0.6.1` was built while the audit on `main` was red (SEC-027). `id-token: write`
+was set for the whole workflow, so any job added later could have asked for the production token.
+
+**Change.** Two jobs without AWS access run first. `verify-tag` requires an active tag ruleset, an annotated tag that points
+at this commit, a signature that GitHub verifies, and a commit on `main`. `checks` calls the `working-tree` job of
+SEC-039, `cargo audit` included. Only `build-push` has `id-token: write`, and only after both. No checkout keeps its
+credentials.
+
+**Verification.** `make check/release` runs the script on five cases with a stand-in for GitHub. Against the real tags it
+accepts `v0.5.0`, `v0.6.2` and `v0.6.3`, and refuses the unsigned `v0.4.3` and a commit that is not on `main`.
+
+**Follow-ups.** A tag brings its own workflow file, so this stops mistakes and not an attacker who can create tags. The
+rulesets of SEC-008 and SEC-054 decide who can. A crate that is yanked with no replacement now blocks a release. To
+release anyway, add `[yanked] enabled = false` to `.cargo/audit.toml` with an entry here, and remove it afterwards.
+
+### SEC-048 — A release that did not serve was reported as a success
+
+**Severity:** Low · **Status:** Fixed in code 2026-12-23 · **Where:** `.github/workflows/publish-image.yml`,
+`scripts/deploy_lambda.sh`
+
+**Finding.** The deploy compared configuration values and moved `latest`. The server exits at startup when its
+configuration, its secret or the database connection is missing, and no step or alarm would have noticed.
+
+**Change.** After the update, the script waits up to two minutes for the home page to show the tag and commit of this
+release (SEC-017). CloudFront keeps an origin error for ten seconds, so the attempts are spread out. If the stamp does
+not appear, the function goes back to the image it ran before, the run fails and `latest` stays. The script reads only
+the image URI, because the function's full configuration contains `ORIGIN_SECRET`.
+
+**Verification.** `make check/release` runs six cases with stand-ins for AWS and the site, among them a cached error, the
+page of another release, a site that never answers and a restore that fails. Without the restore, three of them fail.
+
+**Follow-ups.** The previous image has to work with the new schema, because `make blog/publish` runs before the tag. After
+a rollback the version number is spent, since ECR's version tags are immutable. Release the fix as the next one.
+
 ## Open findings
 
 SEC-026 closed with `v0.6.2`, and SEC-024 with SEC-028. Every finding of the 2026-08-23 audit

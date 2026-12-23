@@ -1,9 +1,11 @@
-# On every vX.Y.Z tag: build the backend image, push it to the private ECR
-# repository `kenespartadev` as vX.Y.Z, wait for ECR's scan of that
-# digest (personal-infra SEC-11), then then point the Lambda
-# function `blog` at the digest just pushed (personal-infra spec AD-18, §5.21).
+# On every vX.Y.Z tag: check that the tag is annotated, signed and on main, run
+# the repository checks on its commit (SECURITY.md SEC-047), build the backend
+# image, push it to the private ECR repository `kenespartadev` as vX.Y.Z, wait
+# for ECR's scan of that digest (personal-infra SEC-11), then point the Lambda
+# function `blog` at the digest just pushed (personal-infra spec AD-18, §5.21)
+# and check that the site serves it (SEC-048).
 # A pushed tag alone deploys nothing: a function holds a digest and never pulls
-# again (personal-infra G48), so the last step IS the deploy. Schema changes
+# again (personal-infra G48), so that step IS the deploy. Schema changes
 # are not applied here: `make blog/publish` runs the migrations, before a
 # release that needs them (SECURITY.md SEC-025).
 #
@@ -36,26 +38,58 @@ concurrency:
   group: publish-image
   cancel-in-progress: false
 
+# Only the publishing job can ask for an OIDC token (SEC-047).
 permissions:
   contents: read
-  id-token: write # OIDC token for the ECR push role
 
 env:
   ECR_REPOSITORY: kenespartadev
 
 jobs:
+  verify-tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require an annotated, signed tag on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROTECTED: ${{ github.ref_protected }}
+        run: |
+          [ "$PROTECTED" = true ] || { echo "::error::no active ruleset protects $GITHUB_REF_NAME"; exit 1; }
+          scripts/verify_release_tag.sh "$GITHUB_REF_NAME" "$GITHUB_SHA"
+
+  # The tests, the lints and cargo audit, on the tagged commit.
+  checks:
+    uses: ./.github/workflows/working-tree.yml
+
   build-push:
+    needs: [verify-tag, checks]
+    permissions:
+      contents: read
+      # OIDC token for the ECR push role. Do not add an `environment:` to this
+      # job: it changes the token's subject, and the role trusts only the tag's
+      # ref (personal-infra would have to change first).
+      id-token: write
     runs-on: ubuntu-latest
     # The Rust + Leptos build (SSR + wasm) is slow on the standard runner.
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Assume the ECR push role
         uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: ${{ secrets.AWS_ECR_PUSH_ROLE_ARN }}
           aws-region: us-east-1
+          # These logs are public, and the registry host starts with the account
+          # id (SEC-049).
+          mask-aws-account-id: true
 
       - name: Login to ECR
         id: ecr
@@ -71,10 +105,18 @@ jobs:
 
       - name: Set up buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # The builder is a privileged container that compiles the release next
+          # to the AWS session. By default it is a tag that moves (SEC-041).
+          # Dependabot does not bump this: move it by hand, a week after a release.
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
       - name: Build and push to ECR
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          # The build record is a public artifact and holds the registry host (SEC-049).
+          DOCKER_BUILD_RECORD_UPLOAD: false
         with:
           context: .
           platforms: linux/amd64
@@ -87,9 +129,6 @@ jobs:
           # The registry host is the login step's output, not a literal; like
           # every value here it reaches the action as an input, never a shell.
           tags: |
-          # These logs are public, and the registry host starts with the account
-          # id (SEC-049).
-          mask-aws-account-id: true
             ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ github.ref_name }}
           # The home-page footer's release stamp (Dockerfile ARGs). ref_name is
           # the tag this run was triggered by, which the `on:` filter limits
@@ -108,15 +147,7 @@ jobs:
           # cargo-leptos installs, ~7s combined.
           # OCI provenance metadata: the repository this image was built from.
           labels: |
-        with:
-          # The builder is a privileged container that compiles the release next
-          # to the AWS session. By default it is a tag that moves (SEC-041).
-          # Dependabot does not bump this: move it by hand, a week after a release.
-          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
             org.opencontainers.image.source=${{ github.event.repository.html_url }}
-        env:
-          # The build record is a public artifact and holds the registry host (SEC-049).
-          DOCKER_BUILD_RECORD_UPLOAD: false
 
       # The scan gate (personal-infra SEC-11): ECR's basic scan of the pushed
       # digest must report no critical or high finding, or nothing is deployed.
@@ -141,22 +172,18 @@ jobs:
             <<< "$findings" > /dev/null || { echo "::error::the image has critical or high findings: nothing is deployed"; exit 1; }
 
       # The deploy (personal-infra §5.21, G48). By digest, never by tag, so the
-      # function runs exactly what this run built. The digest is a build-push
-      # output, passed through env: rather than interpolated into the script.
-      - name: Deploy to Lambda
+      # function runs exactly what this run built. The script then waits for the
+      # home page to show this release's stamp (SEC-017), and puts the previous
+      # image back when it does not (SEC-048). That image has to work with the
+      # schema of this release, since `make blog/publish` ran before the tag.
+      - name: Deploy to Lambda and check the site
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-          IMAGE_URI: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}@${{ steps.build.outputs.digest }}
           FUNCTION_NAME: blog
-        run: |
-          aws lambda update-function-code --function-name "$FUNCTION_NAME" --image-uri "$IMAGE_URI" \
-            --query '[FunctionName,LastUpdateStatus]' --output text
-          aws lambda wait function-updated --function-name "$FUNCTION_NAME"
-          resolved=$(aws lambda get-function --function-name "$FUNCTION_NAME" --query 'Code.ResolvedImageUri' --output text)
-          echo "the function runs $resolved"
-          [ "${resolved##*@}" = "$DIGEST" ] || { echo "::error::Lambda resolved ${resolved##*@}, not $DIGEST"; exit 1; }
+          IMAGE_URI: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}@${{ steps.build.outputs.digest }}
+          SITE_URL: https://kenesparta.dev/
+        run: STAMP="$GITHUB_REF_NAME · build ${GITHUB_SHA:0:7}" scripts/deploy_lambda.sh
 
-      # `latest` moves last, once the function runs the scanned digest: a
+      # `latest` moves last, once the site serves the scanned digest: a
       # recreated function starts from it (personal-infra G48), so an image the
       # gate refused is never `latest`.
       - name: Move latest to the deployed digest
