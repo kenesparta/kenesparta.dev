@@ -1,6 +1,7 @@
 # kenesparta.dev
 
-Personal portfolio website built with Leptos (Rust full-stack web framework), deployed as a container on AWS Lightsail behind CloudFront.
+Personal portfolio website built with Leptos (Rust full-stack web framework). It runs as an AWS Lambda function
+behind CloudFront. `CLAUDE.md` has the full architecture notes, and `SECURITY.md` records every security decision.
 
 ## Tech Stack
 
@@ -9,39 +10,43 @@ Personal portfolio website built with Leptos (Rust full-stack web framework), de
 - **Compression**: tower-http with Brotli and Gzip support
 - **Styling**: plain CSS — `style/parts/*.css` concatenated into `style/main.css` by `make css` (no Sass), minified by cargo-leptos via lightningcss
 - **Testing**: Playwright (Python, pytest-playwright via uv) for end-to-end tests
-- **Database**: PostgreSQL (Lightsail managed database) via SQLx — blog posts authored as Markdown in `content/posts/`
-- **Secrets**: [sops](https://github.com/getsops/sops) + [age](https://github.com/FiloSottile/age) — encrypted dotenv files committed under `secrets/`
-- **Infrastructure**: Terraform (AWS Lightsail Containers, CloudFront, Route53, ACM)
-- **CI/CD**: GitHub Actions — publishes the image to a private ECR repo through an AWS OIDC role; the Lightsail host pulls `latest` on a timer (personal-infra)
+- **Database**: Aurora DSQL in production, PostgreSQL locally, through SQLx. Posts are Markdown files in `content/posts/`
+- **Secrets**: [sops](https://github.com/getsops/sops) + [age](https://github.com/FiloSottile/age), encrypted dotenv files under `secrets/` for local tooling
+- **Infrastructure**: Terraform in the separate repository `personal-infra`
+- **CI/CD**: GitHub Actions. Every pull request is checked, and a version tag builds, scans and deploys the image
 
 ## Architecture
 
 ```
 Internet
    ↓
-Route53 (kenesparta.dev apex ALIAS)
+Route 53 (kenesparta.dev apex ALIAS)
    ↓
-CloudFront (HTTPS, ACM cert)
+CloudFront (HTTPS, ACM certificate, adds the origin secret)
    ↓
-Lightsail Container Service  ←  image: private ECR repo `kenespartadev`
+Lambda function URL  ←  image from the private ECR repository `kenespartadev`
    ↓
-Leptos App (Axum + Brotli)   →  Lightsail PostgreSQL (blog)
+Lambda Web Adapter → Leptos app (Axum)  →  Aurora DSQL (IAM tokens, read only)
 ```
+
+The function URL is public. The server answers 403 to a request that did not come through CloudFront.
 
 ## Prerequisites
 
 ### Required Tools
 
-- **Rust nightly**: `rustup toolchain install nightly --allow-downgrade`
-- **WASM target**: `rustup target add wasm32-unknown-unknown`
-- **cargo-leptos**: `cargo install cargo-leptos --locked`
+- **Rust**: rustup reads the version, the wasm target and the components from `rust-toolchain.toml`
+- **cargo-leptos 0.2.46**: `cargo install cargo-leptos --version 0.2.46 --locked`. It has to match the Dockerfile. Newer
+  versions download the wasm-bindgen CLI without checking it. `make dev/up` needs no local install
+- **Binaryen** (release builds on the host only): `brew install binaryen`. Without it cargo-leptos downloads `wasm-opt`
+  and does not check it
+- **cargo-audit** (for `make security`): `cargo install cargo-audit --locked`
 - **sops + age** (secrets): `brew install sops age`
 
 ### For Infrastructure Management
 
-- **Terraform**: v1.5+
-- **AWS CLI**: v2+ with SSO configured
-- **Docker**: For local container testing
+Terraform and the AWS setup live in `personal-infra`. Publishing posts from here needs its checkout beside this one, an
+AWS SSO session, Terraform and `jq`.
 
 ### For Testing
 
@@ -61,6 +66,7 @@ make dev/up
 Or on the host (needs the dev database running: `docker compose -f docker-compose.dev.yml up -d postgres`):
 
 ```bash
+make css   # once in a new clone, and after editing style/parts/
 sops exec-env secrets/dev.enc.env 'sh -c "cd apps/backend && cargo leptos watch"'
 ```
 
@@ -71,8 +77,7 @@ it, and `sops exec-env` injects it from the encrypted dev secrets.
 ### Building for Production
 
 ```bash
-cd apps/backend
-cargo leptos build --release
+make leptos/build   # the CSS bundle, then cargo leptos build --release
 ```
 
 Output:
@@ -82,6 +87,7 @@ Output:
 ### Running Tests
 
 ```bash
+make css
 cd apps/backend
 
 # Debug mode
@@ -112,7 +118,7 @@ One-time setup on a new machine:
 ```bash
 brew install sops age
 mkdir -p ~/.config/sops/age && age-keygen -o ~/.config/sops/age/keys.txt
-# add the printed "public key: age1..." to .sops.yaml and run `make secrets-rotate`
+# add the printed public key to .sops.yaml, then run `make secrets-rotate` on a machine that can decrypt the files
 ```
 
 > **macOS note**: sops' default age key path on macOS is
@@ -126,12 +132,15 @@ Day-to-day:
 make secrets          # edit dev secrets in $EDITOR (re-encrypts on save)
 make secrets-prod     # edit prod secrets
 make secrets-view ENV=prod   # print decrypted secrets
-make secrets-rotate   # re-encrypt after changing recipients in .sops.yaml
+make secrets-rotate   # new data keys, after changing recipients in .sops.yaml
 ```
 
-The encrypted dotenv files supply `DATABASE_URL` to local tooling. The Lambda
-connects to Aurora DSQL with an IAM token. The age private key stays on the
-developer's machine.
+Removing a recipient protects later versions only. The history of this repository is public, so also change every value
+that a compromised key could read.
+
+The encrypted dotenv files supply `DATABASE_URL` to local tooling. Production has no database password: the function
+connects to Aurora DSQL with an IAM token. The age private key stays on the developer's machine, and neither CI nor AWS
+ever gets it.
 
 ## Writing Blog Posts
 
@@ -146,7 +155,7 @@ date = "2026-07-21T00:00:00Z"        # RFC 3339; becomes created_at/published_at
 tags = ["rust"]                      # optional, default []
 status = "published"                 # optional, default "draft" (not public)
 # author = "Ken Esparta"             # optional, this is the default
-# slug = "my-post"                   # optional, defaults to the file stem
+# slug = "my-post"                   # optional, defaults to the file stem; a-z, 0-9 and "-"
 +++
 
 Markdown body (tables, footnotes and strikethrough enabled)...
@@ -160,6 +169,9 @@ preserved, so URLs never break):
 make blog/ingest             # into the dev database
 make blog/publish            # into PRODUCTION
 ```
+
+`ingest` is the only thing that applies database migrations. The server never does. A release that needs a new migration
+therefore needs `make blog/publish` **before** its tag.
 
 Both targets compile the locked ingest binary with only toolchain and build paths
 in its environment. `blog/ingest` uses the SOPS file’s `DATABASE_URL` and
@@ -184,41 +196,20 @@ docker build -t kenespartadev .   # build context is the workspace root
 ### Run Container
 
 ```bash
-docker run -p 3000:3000 kenespartadev
+docker run -p 127.0.0.1:3000:3000 -e DATABASE_URL=postgres://… kenespartadev
 ```
 
+The server stops at startup without a database. `127.0.0.1` keeps the port off the local network.
+
 The multi-stage Dockerfile:
-1. **Builder**: Uses `rust:1.100` on Alpine, installs cargo-leptos, builds the release binary against musl
+1. **Builder**: Uses `rust:1.100` on Alpine, installs cargo-leptos and `wasm-opt` from pinned hashes, builds the release binary against musl
 2. **Runtime**: `scratch` with musl, libgcc and the CA bundle (no shell, no OpenSSL), runs as non-root user
 
 ## Infrastructure
 
-### Setup
-
-The `tf/` directory requires a `.env` file with AWS SSO profile:
-
-```bash
-TF_VAR_aws_sso_profile=your-profile-name
-```
-
-Terraform also needs the age key (`SOPS_AGE_KEY_FILE`, exported by `tf/Makefile`)
-to decrypt `secrets/prod.enc.env` at plan/apply time.
-
-### Infrastructure Management
-
-Manages the Lightsail Container Service, CloudFront, Route53, and ACM certificates.
-The PostgreSQL database is a Lightsail managed database created outside Terraform;
-its connection string lives in `secrets/prod.enc.env`.
-
-```bash
-cd tf
-make login       # AWS SSO login
-make dev/plan    # Plan changes
-make dev/apply   # Apply changes
-make dev/destroy # Destroy resources
-```
-
-**Note**: Terraform state is stored in S3 bucket `tf.kenesparta.dev`
+Everything in AWS is defined in the separate repository `personal-infra`: DNS, the certificate, CloudFront, the function
+and its URL, the DSQL cluster and its backups, ECR and the role that CI assumes. This repository builds the image and
+deploys it, and holds no Terraform.
 
 ## Project Structure
 
@@ -241,75 +232,47 @@ make dev/destroy # Destroy resources
 ├── secrets/               # sops/age-encrypted dotenv files (safe to commit)
 ├── .sops.yaml             # sops creation rules (age recipients)
 ├── Dockerfile             # Multi-stage build (builds from apps/backend)
-├── tf/                        # Terraform infrastructure
-│   ├── lightsail.tf          # Lightsail Container Service (pulls private ECR) + sops secrets
-│   ├── ecr.tf                # Private ECR repo + lifecycle + Lightsail pull policy
-│   ├── cloudfront.tf         # CloudFront (fronts the apex) + apex ALIAS record
-│   ├── iam-main.tf           # GitHub Actions OIDC role (ECR push + TF state + Lightsail deploy)
-│   ├── dns-*.tf              # Route53 zones and records
-│   └── acm.tf                # ACM certificate (used by CloudFront)
-├── .github/workflows/     # CI/CD pipelines
+├── scripts/               # Release and publishing safeguards, with their tests
+├── .github/               # Workflows, the working-tree guard, templates, CODEOWNERS
 └── Makefile               # Build shortcuts
 ```
 
-## AWS Resources
-
-### Compute (Lightsail + CloudFront)
-- **Lightsail Container Service**: `kenesparta-app`, power `nano` (0.25 vCPU / 512 MB, ~$7/mo)
-- **Image**: pulls the private ECR image through the service's ECR image-puller role (`private_registry_access`)
-- **Health Checks**: HTTP on path `/`
-- **CloudFront**: fronts the apex (Route53 can't ALIAS to Lightsail); HTTPS via ACM; pure pass-through
-
-### Container Registry
-- **ECR**: private repo `kenespartadev` — tags `vX.Y.Z` + `latest`, scan-on-push, lifecycle keeps the last 10 images
-
-### Security
-
-- **IAM Roles**: OIDC federation for GitHub Actions (no long-lived credentials)
-- **Lambda deploy** uses the OIDC role to point the blog function at the ECR digest that passed the scan.
-- **Secrets** for local tooling use SOPS and age. The release workflow obtains AWS credentials through OIDC.
-- **TLS** uses an ACM certificate at CloudFront and full hostname and certificate verification for DSQL.
-
-### DNS
-- **Route53**: apex ALIAS `kenesparta.dev` → CloudFront
-- **Custom Domain**: certificate validated via DNS
-
-### Database
-- **Lightsail Managed PostgreSQL**: created manually in the Lightsail console (outside Terraform)
-- **Access**: the container connects with `DATABASE_URL` (TLS, `sslmode=require`); with public mode off, only Lightsail resources in the region can reach it
-- **Schema**: owned by SQLx migrations in `apps/backend/migrations/`, run automatically at app startup and by the ingest CLI
-
 ## CI/CD Pipeline
 
-GitHub Actions (`publish-image.yml`) on version tags (`vX.Y.Z`): a single
-`build-push` job assumes an AWS role over OIDC, builds the Docker image and
-pushes it to the private ECR repository `kenespartadev` as `:vX.Y.Z` and
-`:latest`. That is the whole pipeline — the host's systemd timer (personal-infra)
-polls ECR every 10 minutes and recreates the container when `latest` moves.
-`audit.yml` runs `cargo audit` on dependency changes and weekly, failing on
-vulnerabilities and on yanked or unsound crates. Actions are pinned to commit
-SHAs (the repository rejects tag references) and Dependabot keeps the pins and
-lockfiles fresh — see `SECURITY.md`.
+**Every pull request and every push to `main`** runs `working-tree.yml`: the lockfile check, format, Clippy, the tests, the
+wasm build, the publishing safeguards and `cargo audit`. Run the same locally with
+`python3 .github/working-tree/guard.py check`. Branches are `type/kebab-case`, and titles and commits are
+`type(scope): summary`.
+
+**A signed `vX.Y.Z` tag on `main` is a production deploy.** `publish-image.yml`:
+
+1. refuses a tag that is not annotated, signed and on `main`, and runs the checks above on its commit
+2. builds the image and pushes it to the private ECR repository
+3. stops if ECR's scan reports a critical or high finding
+4. points the function at the pushed digest and waits for the home page to show the new version
+5. restores the previous image if it does not, and moves `latest` only if it does
+
+```bash
+git tag -s v1.0.0 -m v1.0.0 && git push origin v1.0.0   # -s signs, or creates no tag
+```
+
+`audit.yml` audits the Rust and Python locks every week and on each change to them. Actions are pinned to commit SHAs,
+and Dependabot proposes updates.
 
 ### Required Secrets
 
-One: `AWS_ECR_PUSH_ROLE_ARN`, the ARN of the IAM role
-`github-actions-ecr-push-kenespartadev`. It is not a credential — no AWS key
-exists for this pipeline; the workflow trades its GitHub OIDC token for
-short-lived credentials on that role. The role is personal-infra's (spec AD-15):
-its trust accepts only this repository's `v*` tags, and it can push to the
-`kenespartadev` ECR repository and nothing else. The registry host is read from
-the ECR login step at run time, never stored here. One-time setup:
+One: `AWS_ECR_PUSH_ROLE_ARN`, the ARN of the IAM role `github-actions-ecr-push-kenespartadev`. It is not a credential.
+The workflow trades its GitHub OIDC token for a short session on that role, whose trust accepts only this repository's
+`v*` tags. The role can push to the `kenespartadev` ECR repository **and deploy**: it can update the code of the `blog`
+function, and that code runs with the function's own read access to the posts. It can also read the function's
+configuration, `ORIGIN_SECRET` included, so rotate that secret after a compromised release session. One-time setup:
 
 ```bash
 cd ../personal-infra && make output NAME=ecr_push_role_arns   # the kenespartadev entry
 gh secret set AWS_ECR_PUSH_ROLE_ARN -R kenesparta/kenesparta.dev   # paste the ARN
 ```
 
-The `AWS_ROLE_ARN` and `SOPS_AGE_KEY` secrets of the former ECR/Terraform
-pipeline are no longer used and must not be re-created — the age private key in
-particular belongs only in `~/.config/sops/age/keys.txt` (see `SECURITY.md`,
-SEC-002).
+Never re-create the old `AWS_ROLE_ARN` and `SOPS_AGE_KEY` secrets (see `SECURITY.md`, SEC-002).
 
 ## Routes
 
@@ -319,8 +282,8 @@ The application uses leptos_router with the following routes:
 - `/about` - About page
 - `/blog` - Blog (list of published posts)
 - `/blog/:slug` - Blog post detail
-- `/experience` - Experience timeline (coming soon)
-- `/projects` - Projects showcase (coming soon)
+- `/experience` - Experience timeline
+- `/projects` - Projects showcase
 
 Navigation bar is conditionally rendered on all pages except home.
 
@@ -352,13 +315,6 @@ From `Cargo.toml`:
 - `ssr`: Server-side rendering (Axum, tokio, leptos_axum, tower-http, SQLx)
 - `hydrate`: Client-side hydration (WASM, wasm-bindgen)
 - `ingest`: the `ingest` bin (`ssr` + pulldown-cmark + toml); excluded from the server build via `required-features`
-
-### Cost Optimization
-
-- Lightsail Container Service `nano` (~$7/mo fixed) + CloudFront pay-per-use
-- Private ECR repo with a lifecycle policy (last 10 images, ~$0.10/GB/mo)
-- No ALB, NAT Gateway, or VPC required
-- Simplified infrastructure, minimal operational overhead
 
 ## License
 
