@@ -40,6 +40,16 @@ pub fn init() {
         .init();
 }
 
+/// The most of one client-controlled value that a log event keeps, in bytes.
+/// CloudWatch bills by volume, and JSON writes a control character as six bytes
+/// (SECURITY.md SEC-042).
+const MAX_FIELD_BYTES: usize = 512;
+
+/// `value` cut to [`MAX_FIELD_BYTES`] on a character boundary.
+fn clip(value: &str) -> &str {
+    &value[..value.floor_char_boundary(MAX_FIELD_BYTES)]
+}
+
 /// Access log: one INFO event per request, after the response is produced.
 ///
 /// Mounted outermost, before [`crate::seo::rewrite_markdown_suffix`], so
@@ -75,12 +85,12 @@ pub async fn access_log(request: Request, next: Next) -> Response {
         country = verified.then_some(country.as_str()),
         region = verified.then_some(region.as_str()),
         city = verified.then_some(city.as_str()),
-        method = %method,
-        path = %path,
+        method = clip(&method),
+        path = clip(&path),
         status = response.status().as_u16(),
         latency_ms = started.elapsed().as_millis() as u64,
         user_agent = %user_agent,
-        referer = referer.as_deref().unwrap_or("-"),
+        referer = clip(referer.as_deref().unwrap_or("-")),
         "request"
     );
 
@@ -89,12 +99,13 @@ pub async fn access_log(request: Request, next: Next) -> Response {
 
 /// Header value or `"-"`, percent-decoded: CloudFront encodes non-ASCII
 /// header values per RFC 3986 ("S%C3%A3o%20Paulo"), which would otherwise
-/// land verbatim in the logs.
+/// land verbatim in the logs. Clipped after decoding, so the limit applies to
+/// what is written.
 fn header(headers: &HeaderMap, name: &str) -> String {
     headers
         .get(name)
         .and_then(|v| v.to_str().ok())
-        .map(percent_decode)
+        .map(|raw| clip(&percent_decode(raw)).to_owned())
         .unwrap_or_else(|| "-".to_string())
 }
 
@@ -125,7 +136,14 @@ fn percent_decode(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::percent_decode;
+    use super::{clip, percent_decode};
+
+    #[test]
+    fn clips_on_a_character_boundary() {
+        assert_eq!(clip("short"), "short");
+        assert_eq!(clip(&"a".repeat(600)).len(), 512);
+        assert_eq!(clip(&format!("{}é", "a".repeat(511))).len(), 511);
+    }
 
     #[test]
     fn decodes_cloudfront_encoded_values() {

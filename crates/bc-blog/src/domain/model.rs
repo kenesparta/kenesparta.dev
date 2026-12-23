@@ -31,6 +31,22 @@ impl Display for PostStatus {
 }
 
 // ============================================================================
+// Slug
+// ============================================================================
+
+/// Whether `slug` can name a post: 1 to 200 characters of `a-z`, `0-9`, `-`.
+///
+/// The one rule for both directions. Reads take the slug from an anonymous
+/// client, so nothing outside the rule may reach a query or a log line
+/// (SECURITY.md SEC-042), and writes must not store a post that no read finds.
+pub fn is_valid_slug(slug: &str) -> bool {
+    (1..=200).contains(&slug.len())
+        && slug
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+}
+
+// ============================================================================
 // BlogPost (aggregate root)
 // ============================================================================
 

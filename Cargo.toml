@@ -37,6 +37,7 @@ tower-http = { version = "0.7.0", features = [
     "compression-br",
     "compression-deflate",
     "compression-gzip",
+    "limit",
     "trace",
 ] }
 

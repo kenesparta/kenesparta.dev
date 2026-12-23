@@ -1755,6 +1755,33 @@ the workflow. A telemetry test that failed locally stopped the whole command wit
 **Follow-ups.** The Playwright suite needs a database and stays local. No check builds the Docker image, so a pull
 request that changes only the Dockerfile needs a local `docker build`.
 
+### SEC-042 — Client text reached the database and the logs with no limit
+
+**Severity:** Medium · **Status:** Fixed in code 2026-12-23 · **Where:** `apps/backend/src/http.rs`,
+`apps/backend/src/telemetry.rs`, `crates/bc-blog/src/domain/model.rs`
+
+**Finding.** Nothing limited a request body or a post slug. A slug that the database rejects was written whole to the
+ERROR log, and JSON writes a control character as six bytes. On the release build of `8eff66e` with a local Postgres, a
+body of 4.4 MB produced 26.4 MB of log. The access log also recorded the user agent, the referrer and the path at any
+length: a 27,000-byte user agent wrote 54 KB, also on a request that the origin gate refused. CloudWatch bills by
+volume and the account's budget only sends a mail, so one anonymous client could raise the cost.
+
+**Change.** Every route reads at most 16 KiB of body. The limit wraps the whole router, because `leptos_routes`
+registers the server functions on routes of its own. One rule, `is_valid_slug`, allows 1 to 200 characters of
+`a-z`, `0-9` and `-`. The reads apply it before any query and answer "not found", and the write refuses to store
+anything else. The access log keeps at most 512 bytes of each value that the client controls, cut after decoding.
+
+**Verification.** The five new tests failed on the previous code. They send an oversized body with and without a
+declared length, slugs outside the rule to the page and to its `.md` variant, and 9,000-byte values in the method,
+path, user agent, referrer and city. Each logged event stays under 16 KiB. The published site listed no post on
+2026-12-23, and the only file in `content/posts` fits the rule, so no public URL changes.
+
+One new test hung in 7 of 25 runs. Leptos stops every resource in the process from loading while it lists the routes,
+and the tests list them while other pages render. The server does it once, before it listens, so production was not
+affected. `build_app` now lists them once per process, and 100 runs passed.
+
+**Follow-ups.** The Lambda and CloudWatch side of the cost was not measured.
+
 ## Open findings
 
 SEC-026 closed with `v0.6.2`, and SEC-024 with SEC-028. Every finding of the 2026-08-23 audit

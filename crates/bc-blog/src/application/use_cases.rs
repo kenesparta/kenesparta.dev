@@ -10,7 +10,7 @@ use shared_kernel::{Datetime, PostUuid};
 use thiserror::Error;
 
 use super::dto::{BlogPostDTO, BlogPostSummaryDTO, PostMarkdownDTO};
-use crate::domain::model::{BlogPost, BlogPostSummary, PostStatus};
+use crate::domain::model::{BlogPost, BlogPostSummary, PostStatus, is_valid_slug};
 use crate::domain::repository::{BlogRepository, RepositoryError};
 
 #[derive(Debug, Error)]
@@ -20,6 +20,9 @@ pub enum UseCaseError {
 
     #[error("post not found")]
     NotFound,
+
+    #[error("invalid slug: use 1 to 200 characters of a-z, 0-9 and `-`")]
+    InvalidSlug,
 }
 
 /// List the most recent published posts.
@@ -58,6 +61,9 @@ impl GetPostBySlug {
     ///
     /// [`UseCaseError::Repository`] if the persistence port fails.
     pub async fn execute(&self, slug: &str) -> Result<Option<BlogPostDTO>, UseCaseError> {
+        if !is_valid_slug(slug) {
+            return Ok(None);
+        }
         Ok(self
             .repository
             .find_by_slug(slug)
@@ -112,6 +118,9 @@ impl GetPostMarkdown {
     ///
     /// [`UseCaseError::Repository`] if the persistence port fails.
     pub async fn execute(&self, slug: &str) -> Result<Option<PostMarkdownDTO>, UseCaseError> {
+        if !is_valid_slug(slug) {
+            return Ok(None);
+        }
         Ok(self
             .repository
             .find_by_slug(slug)
@@ -149,8 +158,12 @@ impl UpsertPost {
 
     /// # Errors
     ///
-    /// [`UseCaseError::Repository`] if the persistence port fails.
+    /// - [`UseCaseError::InvalidSlug`] if no page could ever serve the slug.
+    /// - [`UseCaseError::Repository`] if the persistence port fails.
     pub async fn execute(&self, cmd: UpsertPostCommand) -> Result<(), UseCaseError> {
+        if !is_valid_slug(&cmd.slug) {
+            return Err(UseCaseError::InvalidSlug);
+        }
         let status = if cmd.published {
             PostStatus::Published
         } else {
@@ -291,6 +304,50 @@ mod tests {
         let uc = use_case(vec![post("hello", PostStatus::Published)]);
         let result = block_on(uc.execute("hello")).expect("use case ok");
         assert_eq!(result.map(|dto| dto.slug).as_deref(), Some("hello"));
+    }
+
+    // SEC-042: the rule runs before the repository, so a stored row that breaks
+    // it is never looked up either.
+    #[test]
+    fn an_invalid_slug_never_reaches_the_repository() {
+        let long = "a".repeat(201);
+        for slug in ["", "\0", "UPPER", "a/b", "a b", "caf\u{e9}", long.as_str()] {
+            let repo = Arc::new(InMemoryRepo {
+                posts: vec![post(slug, PostStatus::Published)],
+            });
+            let page = block_on(GetPostBySlug::new(repo.clone()).execute(slug));
+            assert!(page.expect("use case ok").is_none(), "page for {slug:?}");
+            let markdown = block_on(GetPostMarkdown::new(repo).execute(slug));
+            assert!(markdown.expect("use case ok").is_none(), "md for {slug:?}");
+        }
+        let longest = "a".repeat(200);
+        let uc = use_case(vec![post(&longest, PostStatus::Published)]);
+        assert!(
+            block_on(uc.execute(&longest))
+                .expect("use case ok")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn an_invalid_slug_is_not_stored() {
+        let uc = UpsertPost::new(Arc::new(InMemoryRepo { posts: Vec::new() }));
+        let cmd = |slug: &str| UpsertPostCommand {
+            title: "Title".to_owned(),
+            slug: slug.to_owned(),
+            content_html: String::new(),
+            content_md: String::new(),
+            summary: String::new(),
+            author: String::new(),
+            tags: Vec::new(),
+            published: true,
+            date: 0,
+        };
+        assert!(matches!(
+            block_on(uc.execute(cmd("Not A Slug"))),
+            Err(UseCaseError::InvalidSlug)
+        ));
+        assert!(block_on(uc.execute(cmd("a-slug-2"))).is_ok());
     }
 
     #[test]

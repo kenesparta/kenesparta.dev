@@ -6,17 +6,23 @@ use axum::extract::{FromRef, Request, State};
 use axum::handler::Handler;
 use axum::response::IntoResponse;
 use leptos::prelude::LeptosOptions;
-use leptos_axum::{LeptosRoutes, generate_route_list};
+use leptos_axum::{AxumRouteListing, LeptosRoutes, generate_route_list};
 use tower_http::compression::CompressionLayer;
+use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use crate::app::{App, shell};
 use crate::composition::Container;
 use crate::dsql::Refresher;
 use crate::origin_gate::OriginGate;
 use crate::{dsql, origin_gate, security, seo, telemetry};
+
+/// The largest request body the site reads. Its only bodies are the arguments of
+/// two read-only server functions, and Leptos reads those with no limit of its
+/// own (SECURITY.md SEC-042).
+const MAX_BODY_BYTES: usize = 16 * 1024;
 
 /// Router state: Leptos options, the dependency container, the origin gate
 /// and — on DSQL — the token refresher.
@@ -42,10 +48,15 @@ pub async fn handle_server_fns(
     .await
 }
 
+/// The pages' routes, listed once per process. While Leptos lists them it stops
+/// every resource in the process from loading, and a page that renders in that
+/// moment waits forever. The server lists them before it listens; the tests
+/// build the app many times, in parallel with pages that render.
+static ROUTES: LazyLock<Vec<AxumRouteListing>> = LazyLock::new(|| generate_route_list(App));
+
 /// The whole application: routes, Leptos pages and every middleware, in
 /// order. `main` binds it to a socket; tests drive it directly.
 pub fn build_app(state: ServerState) -> Router {
-    let routes = generate_route_list(App);
     let origin_gate = state.origin_gate.clone();
     let db_refresh = state.db_refresh.clone();
 
@@ -62,7 +73,7 @@ pub fn build_app(state: ServerState) -> Router {
         // Leptos pages (SSR + hydration).
         .leptos_routes_with_context(
             &state,
-            routes,
+            ROUTES.clone(),
             {
                 let container = state.container.clone();
                 move || leptos::context::provide_context(container.clone())
@@ -104,6 +115,9 @@ pub fn build_app(state: ServerState) -> Router {
         // error handler and the data resource panics the worker — a crafted
         // URL must not take a thread down.
         .layer(axum::middleware::from_fn(seo::redirect_trailing_slash))
+        // Out here rather than on the router, because `leptos_routes` registers
+        // the server functions on routes of its own.
+        .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         // Only requests that came through CloudFront get past here (SEC-025).
         // Outside the rewrites, so a refused request does no work; inside the
         // headers and the access log, so it is still logged and still carries
@@ -199,39 +213,134 @@ mod tests {
         }
     }
 
+    /// The stdout of one ignored fixture above, run in a fresh process.
+    fn logs_of(fixture: &str, rust_log: &str) -> String {
+        let child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                &format!("http::tests::{fixture}"),
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("RUST_LOG", rust_log)
+            .output()
+            .expect("run logging fixture");
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        String::from_utf8(child.stdout).expect("UTF-8 logs")
+    }
+
+    fn json_events(output: &str) -> Vec<serde_json::Value> {
+        output
+            .lines()
+            // A single-threaded libtest may prefix the first event with its test name.
+            .filter_map(|line| line.find('{').map(|start| &line[start..]))
+            .map(|line| serde_json::from_str(line).expect("JSON event"))
+            .collect()
+    }
+
+    /// Requests that try to write more than they should into the log.
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "run by the_client_cannot_inflate_the_access_log"]
+    async fn emit_oversized_fixture() {
+        use crate::origin_gate::{HEADER, OriginGate};
+
+        crate::telemetry::init();
+        let gate = OriginGate::from_values(Some("fixture".into()), None, true).expect("gate");
+        let app = app_with_gate(gate);
+        let path = format!("/{}", "p".repeat(9_000));
+        for credential in ["wrong", "fixture"] {
+            let request = Request::builder()
+                .method("M".repeat(9_000).as_str())
+                .uri(&path)
+                .header("user-agent", "%01".repeat(9_000))
+                .header("referer", format!("https://{}.example/", "r".repeat(9_000)))
+                .header("cloudfront-viewer-city", "%01".repeat(9_000))
+                .header(HEADER, credential)
+                .body(Body::empty())
+                .expect("request");
+            app.clone().oneshot(request).await.expect("router");
+        }
+        for slug in ["%00".to_owned() + &"%01".repeat(5_000), "UPPER".to_owned()] {
+            for suffix in ["", ".md"] {
+                let request = Request::get(format!("/blog/{slug}{suffix}"))
+                    .header(HEADER, "fixture")
+                    .body(Body::empty())
+                    .expect("request");
+                let response = app.clone().oneshot(request).await.expect("router");
+                assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            }
+        }
+    }
+
+    // SEC-042: JSON writes a control character as six bytes, so an unbounded
+    // field costs six times what the client sent.
+    #[test]
+    fn the_client_cannot_inflate_the_access_log() {
+        let output = logs_of("emit_oversized_fixture", "info");
+        let requests = json_events(&output)
+            .iter()
+            .filter(|event| event["message"] == "request")
+            .count();
+        assert_eq!(requests, 6, "{} bytes logged", output.len());
+        for line in output.lines() {
+            assert!(line.len() < 16_384, "one event wrote {} bytes", line.len());
+        }
+    }
+
+    // SEC-042: the pool in `app()` is dead, so a slug that reaches the
+    // repository answers 500 and one that the rule refuses answers 404.
+    #[tokio::test]
+    async fn an_invalid_slug_is_not_found_without_a_query() {
+        for path in ["/blog/%00", "/blog/%00.md", "/blog/UPPER", "/blog/UPPER.md"] {
+            assert_eq!(get(path).await.0, StatusCode::NOT_FOUND, "{path}");
+        }
+        assert_eq!(
+            get("/blog/a-valid-slug.md").await.0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
+
+    #[tokio::test]
+    async fn request_bodies_are_limited_on_every_route() {
+        use leptos::server_fn::ServerFn;
+
+        let function = <crate::app::api::GetPostBySlug as ServerFn>::PATH;
+        for path in [function, "/api/none", "/about"] {
+            let body = format!("slug={}", "a".repeat(17 * 1024));
+            let request = Request::post(path)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .header("content-length", body.len())
+                .body(Body::from(body))
+                .expect("request");
+            let response = app().oneshot(request).await.expect("router");
+            assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE, "{path}");
+            assert_static_headers(response.headers());
+        }
+        // Without a declared length the limit applies while the body is read.
+        let request = Request::post(function)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(format!("slug={}", "a".repeat(17 * 1024))))
+            .expect("request");
+        let response = app().oneshot(request).await.expect("router");
+        assert!(!response.status().is_success(), "{}", response.status());
+    }
+
     #[test]
     fn telemetry_respects_privacy_and_origin_verification() {
-        use serde_json::Value;
         for level in ["info", "debug"] {
-            let child = std::process::Command::new(std::env::current_exe().expect("test binary"))
-                .args([
-                    "--exact",
-                    "http::tests::emit_telemetry_fixture",
-                    "--ignored",
-                    "--nocapture",
-                ])
-                .env(
-                    "RUST_LOG",
-                    format!("{level},aws_config::fixture=trace,aws_runtime::fixture=trace"),
-                )
-                .output()
-                .expect("run logging fixture");
-            assert!(
-                child.status.success(),
-                "{}",
-                String::from_utf8_lossy(&child.stderr)
+            let output = logs_of(
+                "emit_telemetry_fixture",
+                &format!("{level},aws_config::fixture=trace,aws_runtime::fixture=trace"),
             );
-            let output = std::str::from_utf8(&child.stdout).expect("UTF-8 logs");
             assert!(
                 !output.contains("private-"),
                 "private URL component in {level} logs"
             );
-            let events: Vec<Value> = output
-                .lines()
-                // A single-threaded libtest may prefix the first event with its test name.
-                .filter_map(|line| line.find('{').map(|start| &line[start..]))
-                .map(|line| serde_json::from_str(line).expect("JSON event"))
-                .collect();
+            let events = json_events(&output);
             let messages: Vec<_> = events
                 .iter()
                 .filter_map(|event| event["message"].as_str())
