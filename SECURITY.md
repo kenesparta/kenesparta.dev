@@ -2088,8 +2088,16 @@ require `cargo-audit` or `uv-audit`: their path filters skip most pull requests,
 `github-pages` environment are still active. No workflow updates them, and the page has none of the current headers or
 fixes. It has no custom domain and no path to AWS.
 
-**Change.** None yet. Unpublishing the site and deleting the environment removes its deployment history from GitHub, which is
-why the last deployment is recorded here.
+**Record.** Read from the API on 2026-12-23, before anything is deleted, because deleting the environment removes its
+history:
+- Last deployment: id 3190983980, tag `v0.0.4`, commit `205c9fc8a2ebf835086bab8047086c61b239804c`, 2025-10-22 21:31 UTC,
+  successful, by the owner. Its workflow run (18730426690) is no longer on GitHub.
+- The environment holds 27 deployments, from 2024-10-18 to that one, all by the owner. It has no secrets and no variables,
+  only two deployment policies (branch `main`, tags `v*.*.*`).
+- The API still reports the site as built, but `https://kenesparta.github.io/kenesparta.dev/` already answers 404 on every
+  path tried.
+
+**Change.** None yet.
 
 ## Open findings
 
