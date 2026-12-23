@@ -4,19 +4,30 @@
 use axum::Router;
 use axum::extract::{FromRef, Request, State};
 use axum::handler::Handler;
-use axum::response::IntoResponse;
+use axum::http::StatusCode;
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
 use leptos::prelude::LeptosOptions;
-use leptos_axum::{LeptosRoutes, generate_route_list};
+use leptos_axum::{AxumRouteListing, LeptosRoutes, generate_route_list};
+use percent_encoding::percent_decode_str;
+use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::compression::CompressionLayer;
+use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
 
-use std::sync::Arc;
+use std::any::Any;
+use std::sync::{Arc, LazyLock};
 
 use crate::app::{App, shell};
 use crate::composition::Container;
 use crate::dsql::Refresher;
 use crate::origin_gate::OriginGate;
 use crate::{dsql, origin_gate, security, seo, telemetry};
+
+/// The largest request body the site reads. Its only bodies are the arguments of
+/// two read-only server functions, and Leptos reads those with no limit of its
+/// own (SECURITY.md SEC-042).
+const MAX_BODY_BYTES: usize = 16 * 1024;
 
 /// Router state: Leptos options, the dependency container, the origin gate
 /// and — on DSQL — the token refresher.
@@ -26,6 +37,36 @@ pub struct ServerState {
     pub container: Container,
     pub origin_gate: OriginGate,
     pub db_refresh: Option<Arc<Refresher>>,
+}
+
+/// Turns a panic in a handler into an empty 500 (SECURITY.md SEC-043). Without
+/// it the connection closes with no response and no access-log event. It needs
+/// unwinding: never set `panic = "abort"` in the server's profile.
+fn catch_panics() -> CatchPanicLayer<fn(Box<dyn Any + Send>) -> Response> {
+    // The panic hook has already written the message and its location.
+    CatchPanicLayer::custom(|_| {
+        tracing::error!("a request handler panicked");
+        StatusCode::INTERNAL_SERVER_ERROR.into_response()
+    })
+}
+
+/// Answers 400 to a URL that does not decode to UTF-8 (SECURITY.md SEC-043).
+///
+/// The locked `leptos_router` unwraps that decoding and applies it twice to
+/// route parameters and query values, so both rounds are checked here. Remove
+/// this once `leptos_router` 0.8.13 or later resolves: it handles these URLs,
+/// and this check also refuses a harmless `?q=50%25ab`.
+async fn refuse_undecodable_url(request: Request, next: Next) -> Response {
+    let decodes = |raw: &str| {
+        percent_decode_str(raw)
+            .decode_utf8()
+            .is_ok_and(|once| percent_decode_str(&once).decode_utf8().is_ok())
+    };
+    let uri = request.uri();
+    if !decodes(uri.path()) || !uri.query().is_none_or(decodes) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    next.run(request).await
 }
 
 /// Handle Leptos server functions with the `Container` available in the
@@ -42,10 +83,15 @@ pub async fn handle_server_fns(
     .await
 }
 
+/// The pages' routes, listed once per process. While Leptos lists them it stops
+/// every resource in the process from loading, and a page that renders in that
+/// moment waits forever. The server lists them before it listens; the tests
+/// build the app many times, in parallel with pages that render.
+static ROUTES: LazyLock<Vec<AxumRouteListing>> = LazyLock::new(|| generate_route_list(App));
+
 /// The whole application: routes, Leptos pages and every middleware, in
 /// order. `main` binds it to a socket; tests drive it directly.
 pub fn build_app(state: ServerState) -> Router {
-    let routes = generate_route_list(App);
     let origin_gate = state.origin_gate.clone();
     let db_refresh = state.db_refresh.clone();
 
@@ -62,7 +108,7 @@ pub fn build_app(state: ServerState) -> Router {
         // Leptos pages (SSR + hydration).
         .leptos_routes_with_context(
             &state,
-            routes,
+            ROUTES.clone(),
             {
                 let container = state.container.clone();
                 move || leptos::context::provide_context(container.clone())
@@ -104,6 +150,14 @@ pub fn build_app(state: ServerState) -> Router {
         // error handler and the data resource panics the worker — a crafted
         // URL must not take a thread down.
         .layer(axum::middleware::from_fn(seo::redirect_trailing_slash))
+        // Before the redirect too, which would otherwise repeat the bad URL.
+        .layer(axum::middleware::from_fn(refuse_undecodable_url))
+        // Outside everything that can panic and inside the headers and the
+        // logs, so the 500 carries the first and reaches the second.
+        .layer(catch_panics())
+        // Out here rather than on the router, because `leptos_routes` registers
+        // the server functions on routes of its own.
+        .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         // Only requests that came through CloudFront get past here (SEC-025).
         // Outside the rewrites, so a refused request does no work; inside the
         // headers and the access log, so it is still logged and still carries
@@ -130,13 +184,14 @@ pub fn build_app(state: ServerState) -> Router {
 mod tests {
     use std::time::Duration;
 
+    use axum::Router;
     use axum::body::Body;
     use axum::http::{HeaderMap, Request, StatusCode};
     use leptos::prelude::LeptosOptions;
     use sqlx::postgres::PgPoolOptions;
     use tower::ServiceExt;
 
-    use super::{ServerState, build_app};
+    use super::{ServerState, build_app, catch_panics};
     use crate::composition::wire;
     use crate::security::CSP_HEADER;
 
@@ -147,12 +202,17 @@ mod tests {
     }
 
     fn app_with_gate(origin_gate: crate::origin_gate::OriginGate) -> axum::Router {
+        app_with(origin_gate, "target/no-site")
+    }
+
+    fn app_with(origin_gate: crate::origin_gate::OriginGate, site_root: &str) -> axum::Router {
         let pool = PgPoolOptions::new()
             .acquire_timeout(Duration::from_secs(1))
             .connect_lazy("postgres://nobody@127.0.0.1:1/none")
             .expect("lazy pool only parses the url");
         let leptos_options = LeptosOptions::builder()
             .output_name("kenespartadev")
+            .site_root(site_root)
             .build();
         build_app(ServerState {
             leptos_options,
@@ -199,39 +259,238 @@ mod tests {
         }
     }
 
+    /// The stdout of one ignored fixture above, run in a fresh process.
+    fn logs_of(fixture: &str, rust_log: &str) -> String {
+        let child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                &format!("http::tests::{fixture}"),
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("RUST_LOG", rust_log)
+            .output()
+            .expect("run logging fixture");
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        String::from_utf8(child.stdout).expect("UTF-8 logs")
+    }
+
+    fn json_events(output: &str) -> Vec<serde_json::Value> {
+        output
+            .lines()
+            // A single-threaded libtest may prefix the first event with its test name.
+            .filter_map(|line| line.find('{').map(|start| &line[start..]))
+            .map(|line| serde_json::from_str(line).expect("JSON event"))
+            .collect()
+    }
+
+    /// Requests that try to write more than they should into the log.
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "run by the_client_cannot_inflate_the_access_log"]
+    async fn emit_oversized_fixture() {
+        use crate::origin_gate::{HEADER, OriginGate};
+
+        crate::telemetry::init();
+        let gate = OriginGate::from_values(Some("fixture".into()), None, true).expect("gate");
+        let app = app_with_gate(gate);
+        let path = format!("/{}", "p".repeat(9_000));
+        for credential in ["wrong", "fixture"] {
+            let request = Request::builder()
+                .method("M".repeat(9_000).as_str())
+                .uri(&path)
+                .header("user-agent", "%01".repeat(9_000))
+                .header("referer", format!("https://{}.example/", "r".repeat(9_000)))
+                .header("cloudfront-viewer-city", "%01".repeat(9_000))
+                .header(HEADER, credential)
+                .body(Body::empty())
+                .expect("request");
+            app.clone().oneshot(request).await.expect("router");
+        }
+        for slug in ["%00".to_owned() + &"%01".repeat(5_000), "UPPER".to_owned()] {
+            for suffix in ["", ".md"] {
+                let request = Request::get(format!("/blog/{slug}{suffix}"))
+                    .header(HEADER, "fixture")
+                    .body(Body::empty())
+                    .expect("request");
+                let response = app.clone().oneshot(request).await.expect("router");
+                assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            }
+        }
+    }
+
+    /// Requests for asset paths: two refused, one served, one missing, one broken.
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "run by asset_requests_are_logged_only_when_refused_or_broken"]
+    async fn emit_asset_fixture() {
+        use crate::origin_gate::{HEADER, OriginGate};
+
+        let site_root = std::env::temp_dir().join(format!("kdevsite-{}", std::process::id()));
+        std::fs::create_dir_all(site_root.join("pkg")).expect("site root");
+        std::fs::write(site_root.join("pkg/app.js"), "served").expect("asset");
+
+        crate::telemetry::init();
+        let gate = OriginGate::from_values(Some("fixture".into()), None, true).expect("gate");
+        let app = app_with(gate, site_root.to_str().expect("UTF-8 path"));
+        let broken = Router::new()
+            .route("/pkg/broken", axum::routing::get(panicking))
+            .layer(catch_panics())
+            .layer(axum::middleware::from_fn(crate::telemetry::access_log));
+        for (app, path, credential, expected) in [
+            (&app, "/pkg/app.js", "wrong", StatusCode::FORBIDDEN),
+            (&app, "/favicon.ico", "wrong", StatusCode::FORBIDDEN),
+            (&app, "/pkg/app.js", "fixture", StatusCode::OK),
+            (&app, "/favicon.ico", "fixture", StatusCode::NOT_FOUND),
+            (
+                &broken,
+                "/pkg/broken",
+                "",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        ] {
+            let request = Request::get(path)
+                .header(HEADER, credential)
+                .body(Body::empty())
+                .expect("request");
+            let response = app.clone().oneshot(request).await.expect("router");
+            assert_eq!(response.status(), expected, "{path}");
+        }
+        std::fs::remove_dir_all(site_root).expect("clean up");
+    }
+
+    // SEC-044: the asset paths are quiet, but not for a caller that went
+    // around CloudFront or for a response that failed.
+    #[test]
+    fn asset_requests_are_logged_only_when_refused_or_broken() {
+        let logged: Vec<_> = json_events(&logs_of("emit_asset_fixture", "info"))
+            .iter()
+            .filter(|event| event["message"] == "request")
+            .map(|event| {
+                format!(
+                    "{} {}",
+                    event["path"].as_str().unwrap_or("?"),
+                    event["status"]
+                )
+            })
+            .collect();
+        assert_eq!(
+            logged,
+            ["/pkg/app.js 403", "/favicon.ico 403", "/pkg/broken 500"]
+        );
+    }
+
+    // SEC-043: the locked leptos_router panics on every one of these. The
+    // doubly encoded forms matter because it decodes route values twice.
+    #[tokio::test]
+    async fn a_url_that_does_not_decode_to_utf8_is_a_bad_request() {
+        for path in [
+            "/blog/%FF",
+            "/blog/%25FF",
+            "/blog/%25%FF",
+            "/blog/caf%E9",
+            "/blog/%FF/",
+            "/blog/%FF.md",
+            "/?x=%25FF",
+            "/about?a=1&q=%E9",
+            "/no-such-page?x=%FF",
+        ] {
+            let (status, headers, body) = get(path).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+            assert_static_headers(&headers);
+            assert!(body.is_empty(), "{path}");
+        }
+        for path in ["/about?q=caf%C3%A9", "/about?q=100%25", "/about?q=5%2"] {
+            assert_eq!(get(path).await.0, StatusCode::OK, "{path}");
+        }
+        assert_eq!(get("/blog/%2525FF").await.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_panicking_handler_answers_an_empty_500() {
+        let app = Router::new()
+            .route("/", axum::routing::get(panicking))
+            .layer(catch_panics())
+            .layer(axum::middleware::from_fn(crate::security::headers));
+        let request = Request::get("/").body(Body::empty()).expect("request");
+        let response = app.oneshot(request).await.expect("router");
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_static_headers(response.headers());
+        let body = axum::body::to_bytes(response.into_body(), 1024).await;
+        assert!(body.expect("body").is_empty());
+    }
+
+    async fn panicking() {
+        panic!("a handler panicked, as this test asks");
+    }
+
+    // SEC-042: JSON writes a control character as six bytes, so an unbounded
+    // field costs six times what the client sent.
+    #[test]
+    fn the_client_cannot_inflate_the_access_log() {
+        let output = logs_of("emit_oversized_fixture", "info");
+        let requests = json_events(&output)
+            .iter()
+            .filter(|event| event["message"] == "request")
+            .count();
+        assert_eq!(requests, 6, "{} bytes logged", output.len());
+        for line in output.lines() {
+            assert!(line.len() < 16_384, "one event wrote {} bytes", line.len());
+        }
+    }
+
+    // SEC-042: the pool in `app()` is dead, so a slug that reaches the
+    // repository answers 500 and one that the rule refuses answers 404.
+    #[tokio::test]
+    async fn an_invalid_slug_is_not_found_without_a_query() {
+        for path in ["/blog/%00", "/blog/%00.md", "/blog/UPPER", "/blog/UPPER.md"] {
+            assert_eq!(get(path).await.0, StatusCode::NOT_FOUND, "{path}");
+        }
+        assert_eq!(
+            get("/blog/a-valid-slug.md").await.0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
+
+    #[tokio::test]
+    async fn request_bodies_are_limited_on_every_route() {
+        use leptos::server_fn::ServerFn;
+
+        let function = <crate::app::api::GetPostBySlug as ServerFn>::PATH;
+        for path in [function, "/api/none", "/about"] {
+            let body = format!("slug={}", "a".repeat(17 * 1024));
+            let request = Request::post(path)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .header("content-length", body.len())
+                .body(Body::from(body))
+                .expect("request");
+            let response = app().oneshot(request).await.expect("router");
+            assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE, "{path}");
+            assert_static_headers(response.headers());
+        }
+        // Without a declared length the limit applies while the body is read.
+        let request = Request::post(function)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(format!("slug={}", "a".repeat(17 * 1024))))
+            .expect("request");
+        let response = app().oneshot(request).await.expect("router");
+        assert!(!response.status().is_success(), "{}", response.status());
+    }
+
     #[test]
     fn telemetry_respects_privacy_and_origin_verification() {
-        use serde_json::Value;
         for level in ["info", "debug"] {
-            let child = std::process::Command::new(std::env::current_exe().expect("test binary"))
-                .args([
-                    "--exact",
-                    "http::tests::emit_telemetry_fixture",
-                    "--ignored",
-                    "--nocapture",
-                ])
-                .env(
-                    "RUST_LOG",
-                    format!("{level},aws_config::fixture=trace,aws_runtime::fixture=trace"),
-                )
-                .output()
-                .expect("run logging fixture");
-            assert!(
-                child.status.success(),
-                "{}",
-                String::from_utf8_lossy(&child.stderr)
+            let output = logs_of(
+                "emit_telemetry_fixture",
+                &format!("{level},aws_config::fixture=trace,aws_runtime::fixture=trace"),
             );
-            let output = std::str::from_utf8(&child.stdout).expect("UTF-8 logs");
             assert!(
                 !output.contains("private-"),
                 "private URL component in {level} logs"
             );
-            let events: Vec<Value> = output
-                .lines()
-                // A single-threaded libtest may prefix the first event with its test name.
-                .filter_map(|line| line.find('{').map(|start| &line[start..]))
-                .map(|line| serde_json::from_str(line).expect("JSON event"))
-                .collect();
+            let events = json_events(&output);
             let messages: Vec<_> = events
                 .iter()
                 .filter_map(|event| event["message"].as_str())

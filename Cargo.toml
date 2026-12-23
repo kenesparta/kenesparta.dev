@@ -34,9 +34,11 @@ tokio = { version = "1", features = ["full"] }
 # and br in Accept-Encoding, so a zstd codec here never served a response and
 # only carried zstd-sys's C code and its advisories.
 tower-http = { version = "0.7.0", features = [
+    "catch-panic",
     "compression-br",
     "compression-deflate",
     "compression-gzip",
+    "limit",
     "trace",
 ] }
 

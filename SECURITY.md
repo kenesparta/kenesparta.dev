@@ -1755,6 +1755,70 @@ the workflow. A telemetry test that failed locally stopped the whole command wit
 **Follow-ups.** The Playwright suite needs a database and stays local. No check builds the Docker image, so a pull
 request that changes only the Dockerfile needs a local `docker build`.
 
+### SEC-042 — Client text reached the database and the logs with no limit
+
+**Severity:** Medium · **Status:** Fixed in code 2026-12-23 · **Where:** `apps/backend/src/http.rs`,
+`apps/backend/src/telemetry.rs`, `crates/bc-blog/src/domain/model.rs`
+
+**Finding.** Nothing limited a request body or a post slug. A slug that the database rejects was written whole to the
+ERROR log, and JSON writes a control character as six bytes. On the release build of `8eff66e` with a local Postgres, a
+body of 4.4 MB produced 26.4 MB of log. The access log also recorded the user agent, the referrer and the path at any
+length: a 27,000-byte user agent wrote 54 KB, also on a request that the origin gate refused. CloudWatch bills by
+volume and the account's budget only sends a mail, so one anonymous client could raise the cost.
+
+**Change.** Every route reads at most 16 KiB of body. The limit wraps the whole router, because `leptos_routes`
+registers the server functions on routes of its own. One rule, `is_valid_slug`, allows 1 to 200 characters of
+`a-z`, `0-9` and `-`. The reads apply it before any query and answer "not found", and the write refuses to store
+anything else. The access log keeps at most 512 bytes of each value that the client controls, cut after decoding.
+
+**Verification.** The five new tests failed on the previous code. They send an oversized body with and without a
+declared length, slugs outside the rule to the page and to its `.md` variant, and 9,000-byte values in the method,
+path, user agent, referrer and city. Each logged event stays under 16 KiB. The published site listed no post on
+2026-12-23, and the only file in `content/posts` fits the rule, so no public URL changes.
+
+One new test hung in 7 of 25 runs. Leptos stops every resource in the process from loading while it lists the routes,
+and the tests list them while other pages render. The server does it once, before it listens, so production was not
+affected. `build_app` now lists them once per process, and 100 runs passed.
+
+**Follow-ups.** The Lambda and CloudWatch side of the cost was not measured.
+
+### SEC-043 — A URL that is not UTF-8 panicked its request
+
+**Severity:** Low · **Status:** Fixed in code 2026-12-23 · **Where:** `apps/backend/src/http.rs`
+
+**Finding.** `leptos_router` 0.8.10 unwraps the UTF-8 decoding of route parameters and query values. A URL that decodes
+to anything else panicked its request task. The client got no response, and neither the access log nor the trace layer
+recorded the request. Only that request failed: the Lambda Web Adapter reported an invocation error, and the server and
+the requests around it carried on.
+
+**Change.** A middleware answers 400 when the path or the query does not decode to UTF-8. It decodes twice, as the
+router does with these values, so doubly encoded forms are refused too. Behind it, `CatchPanicLayer` turns any other
+panic in a handler into an empty 500 that carries the security headers and reaches both logs. The server's release
+profile unwinds, which the layer needs. The access log now uses the `percent-encoding` crate, already in the lock, in
+place of its own decoder.
+
+**Verification.** The tests failed on the previous code. Nine URLs in single and double encoding answer 400 with the
+security headers and an empty body. Valid UTF-8, a literal percent sign and a triple encoding are served as before. A
+handler that panics answers 500.
+
+**Follow-ups.** `leptos_router` 0.8.13 fixes the decoding but does not resolve with the pinned `wasm-bindgen`. When it
+does, remove the 400 middleware, which also refuses a harmless `?q=50%25ab`. Keep `CatchPanicLayer`.
+
+### SEC-044 — Refused asset requests left no log event
+
+**Severity:** Low · **Status:** Fixed in code 2026-12-23 · **Where:** `apps/backend/src/telemetry.rs`
+
+**Finding.** SEC-025 mounts the origin gate inside the access log "so a refusal is logged". The access log skipped
+`/pkg/` and `/favicon.ico` before it knew the status, so a direct call to the Function URL on those paths got its 403
+and left no event. The function's own log level also drops Lambda's per-invocation lines.
+
+**Change.** The access log decides after the response. A request for an asset is logged when its status is 403, which only
+the origin gate answers, or a server error. Served assets and the missing favicon stay out of the log.
+
+**Verification.** The test failed on the previous code with an empty list. Through the real router it sends refused
+requests to both paths, a served file and the missing favicon. The server error comes from a small router with the same
+two layers, because no asset route fails on demand. Only the refusals and the error are logged.
+
 ## Open findings
 
 SEC-026 closed with `v0.6.2`, and SEC-024 with SEC-028. Every finding of the 2026-08-23 audit

@@ -15,7 +15,7 @@
 use std::time::Instant;
 
 use axum::extract::Request;
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
 use tracing_subscriber::filter::{EnvFilter, LevelFilter, Targets};
@@ -40,18 +40,22 @@ pub fn init() {
         .init();
 }
 
+/// The most of one client-controlled value that a log event keeps, in bytes.
+/// CloudWatch bills by volume, and JSON writes a control character as six bytes
+/// (SECURITY.md SEC-042).
+const MAX_FIELD_BYTES: usize = 512;
+
+/// `value` cut to [`MAX_FIELD_BYTES`] on a character boundary.
+fn clip(value: &str) -> &str {
+    &value[..value.floor_char_boundary(MAX_FIELD_BYTES)]
+}
+
 /// Access log: one INFO event per request, after the response is produced.
 ///
 /// Mounted outermost, before [`crate::seo::rewrite_markdown_suffix`], so
 /// `path` is the public URI (`/blog/<slug>.md`), not the internal rewrite.
 pub async fn access_log(request: Request, next: Next) -> Response {
     let path = request.uri().path().to_string();
-    // Asset fetches (css/js/wasm accompany every page view) would triple the
-    // volume for zero information about who is reading what.
-    if path.starts_with("/pkg/") || path == "/favicon.ico" {
-        return next.run(request).await;
-    }
-
     let method = request.method().to_string();
     let headers = request.headers();
     let client_ip = header(headers, "true-client-ip");
@@ -69,18 +73,28 @@ pub async fn access_log(request: Request, next: Next) -> Response {
     let started = Instant::now();
     let response = next.run(request).await;
 
+    // Asset fetches (css/js/wasm accompany every page view) would triple the
+    // volume for zero information about who is reading what. The exceptions are
+    // a refusal, which only the origin gate answers with a 403, and a failure
+    // (SECURITY.md SEC-044). A 404 stays quiet: the site has no favicon.
+    let status = response.status();
+    let asset = path.starts_with("/pkg/") || path == "/favicon.ico";
+    if asset && status != StatusCode::FORBIDDEN && !status.is_server_error() {
+        return response;
+    }
+
     let verified = crate::origin_gate::verified(&response);
     tracing::info!(
         client_ip = verified.then_some(client_ip.as_str()),
         country = verified.then_some(country.as_str()),
         region = verified.then_some(region.as_str()),
         city = verified.then_some(city.as_str()),
-        method = %method,
-        path = %path,
-        status = response.status().as_u16(),
+        method = clip(&method),
+        path = clip(&path),
+        status = status.as_u16(),
         latency_ms = started.elapsed().as_millis() as u64,
         user_agent = %user_agent,
-        referer = referer.as_deref().unwrap_or("-"),
+        referer = clip(referer.as_deref().unwrap_or("-")),
         "request"
     );
 
@@ -89,43 +103,32 @@ pub async fn access_log(request: Request, next: Next) -> Response {
 
 /// Header value or `"-"`, percent-decoded: CloudFront encodes non-ASCII
 /// header values per RFC 3986 ("S%C3%A3o%20Paulo"), which would otherwise
-/// land verbatim in the logs.
+/// land verbatim in the logs. Clipped after decoding, so the limit applies to
+/// what is written.
 fn header(headers: &HeaderMap, name: &str) -> String {
     headers
         .get(name)
         .and_then(|v| v.to_str().ok())
-        .map(percent_decode)
+        .map(|raw| clip(&percent_decode(raw)).to_owned())
         .unwrap_or_else(|| "-".to_string())
 }
 
 fn percent_decode(raw: &str) -> String {
-    let mut bytes = Vec::with_capacity(raw.len());
-    let mut rest = raw.bytes();
-    while let Some(byte) = rest.next() {
-        if byte != b'%' {
-            bytes.push(byte);
-            continue;
-        }
-        // A '%' not followed by two hex digits is kept verbatim: header
-        // values are not guaranteed to be well-formed encodings.
-        let pair = [rest.next(), rest.next()];
-        match pair {
-            [Some(hi), Some(lo)] => {
-                match (char::from(hi).to_digit(16), char::from(lo).to_digit(16)) {
-                    (Some(hi), Some(lo)) => bytes.push((hi * 16 + lo) as u8),
-                    _ => bytes.extend([b'%', hi, lo]),
-                }
-            }
-            [Some(hi), None] => bytes.extend([b'%', hi]),
-            _ => bytes.push(b'%'),
-        }
-    }
-    String::from_utf8_lossy(&bytes).into_owned()
+    percent_encoding::percent_decode_str(raw)
+        .decode_utf8_lossy()
+        .into_owned()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::percent_decode;
+    use super::{clip, percent_decode};
+
+    #[test]
+    fn clips_on_a_character_boundary() {
+        assert_eq!(clip("short"), "short");
+        assert_eq!(clip(&"a".repeat(600)).len(), 512);
+        assert_eq!(clip(&format!("{}é", "a".repeat(511))).len(), 511);
+    }
 
     #[test]
     fn decodes_cloudfront_encoded_values() {
