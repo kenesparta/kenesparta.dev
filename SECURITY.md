@@ -1882,6 +1882,32 @@ at the new line, "cannot update the lock file". The amd64 build runs with the ne
 **Follow-ups.** A new Rust patch release now arrives with the base image's digest and no longer by itself. The dev image
 still follows the channel.
 
+### SEC-050 — Nothing watched the Lambda Web Adapter or the dev database image
+
+**Severity:** Low · **Status:** Fixed in code 2026-12-23 · **Where:** `Dockerfile`, `docker-compose.dev.yml`,
+`.github/dependabot.yml`
+
+**Finding.** The adapter parses every request to the public Function URL before the origin gate sees it. Dependabot's Docker
+parser reads `FROM` lines, and the adapter came in through `COPY --from`. ECR's scan reads the apk database and
+`cargo audit` reads this repository's lock, so neither covers it. The dev database was the only image with no digest.
+
+**Change.** The adapter is a build stage of its own, declared before the runtime so that the runtime stays the default
+target. The dev database is pinned by the digest of its index, and Dependabot gains the `docker-compose` ecosystem.
+
+**Verdict on adapter 1.1.0, the newest release.** `cargo audit` on its own lockfile reports 11 vulnerabilities. Those that
+are in the shipped binary have no path that a visitor can reach:
+- `serde_json` 1.0.149 (RUSTSEC-2026-0649, 0650, 0659): present. Lambda builds the event, and the adapter reads it into
+  typed structures, so a visitor controls strings and not nesting.
+- `url` 2.5.8 (RUSTSEC-2026-0592): present. Nothing in the adapter or its Lambda crates calls `origin()`.
+- `tokio` 1.49.0 (RUSTSEC-2026-0386, unsound): present. No use of the affected constructors was found. Not every crate
+  was searched.
+- `rustls`, `rustls-webpki`, `h2`, `crossbeam-epoch`, `event-listener`: only in development or optional dependencies.
+
+**Verification.** The image builds with the new stage, and its last stage is still the runtime.
+
+**Follow-ups.** Dependabot reports new versions, not advisories. Review the verdict with the first adapter release after
+1.1.0, which should carry the `serde_json` fix that upstream merged on 2026-12-11.
+
 ## Open findings
 
 SEC-026 closed with `v0.6.2`, and SEC-024 with SEC-028. Every finding of the 2026-08-23 audit

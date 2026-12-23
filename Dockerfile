@@ -101,6 +101,12 @@ RUN apk --root /runtime --initdb --no-scripts --no-cache --keys-dir /etc/apk/key
  && mkdir -m 1777 -p /runtime/tmp
 
 
+# The AWS Lambda Web Adapter. A stage of its own because Dependabot reads only
+# `FROM` lines (SECURITY.md SEC-050), and before the runtime because the last
+# stage is the one that gets published. Pinned by the digest of the
+# multi-platform index (SEC-003); Dependabot bumps the tag and digest together.
+FROM public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0@sha256:17cfd08eff1dfea3f6a9a1e9c65fdac80aa4919b6085e746615530f43f57d2f1 AS lambda-adapter
+
 # No shell, no package manager, no OpenSSL: the binary, its site, musl, libgcc
 # and the CA bundle.
 FROM scratch AS runtime
@@ -121,10 +127,8 @@ COPY --from=site-builder /app/target/release/hash.txt /app/hash.txt
 # spec §5.21). On Lambda it receives each invocation and replays it as an HTTP
 # request to the server below on AWS_LWA_PORT, so the server is unchanged and
 # still just listens. Off Lambda the extension directory is ignored, so
-# `docker run` and `make dev/up` behave as before. Pinned by the digest of the
-# multi-platform index (SECURITY.md SEC-003); bump the version and digest
-# together.
-COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0@sha256:17cfd08eff1dfea3f6a9a1e9c65fdac80aa4919b6085e746615530f43f57d2f1 /lambda-adapter /opt/extensions/lambda-adapter
+# `docker run` and `make dev/up` behave as before.
+COPY --from=lambda-adapter /lambda-adapter /opt/extensions/lambda-adapter
 
 # `scratch` has no /etc/passwd, so the user is a number: distroless's nonroot.
 # Lambda picks its own user; off Lambda the server does not run as root.
