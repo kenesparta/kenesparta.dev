@@ -18,7 +18,8 @@ use std::path::{Path, PathBuf};
 
 use backend::configuration::Configuration;
 use backend::{composition, migrations};
-use bc_blog::application::use_cases::UpsertPostCommand;
+use bc_blog::application::use_cases::{UpsertPostCommand, UseCaseError};
+use bc_blog::domain::model::is_valid_slug;
 use pulldown_cmark::{Options, Parser, html};
 use serde::Deserialize;
 use utc_time::DateTime;
@@ -91,6 +92,9 @@ fn parse_post(path: &Path) -> Result<UpsertPostCommand, Box<dyn std::error::Erro
             .ok_or("file name is not valid UTF-8")?
             .to_string(),
     };
+    if !is_valid_slug(&slug) {
+        return Err(UseCaseError::InvalidSlug.into());
+    }
 
     Ok(UpsertPostCommand {
         title: fm.title,
@@ -146,6 +150,24 @@ async fn ingest(
     }
     paths.sort();
 
+    // Read and check every post before the database is even selected: a mistake
+    // in one file must not leave the others published (SEC-045).
+    let mut posts: Vec<UpsertPostCommand> = Vec::with_capacity(paths.len());
+    for path in &paths {
+        let post = parse_post(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        // Two files with one slug would overwrite each other in silence.
+        if let Some(first) = posts.iter().position(|other| other.slug == post.slug) {
+            return Err(format!(
+                "{} and {} both use the slug `{}`",
+                paths[first].display(),
+                path.display(),
+                post.slug
+            )
+            .into());
+        }
+        posts.push(post);
+    }
+
     let config = Configuration::from_env()?;
     let database = composition::connect(&config.database).await?;
     // The only migrator (backend::migrations): the web server never runs them.
@@ -153,23 +175,23 @@ async fn ingest(
     tracing::info!("migrations applied");
     let container = composition::wire(database.pool);
 
-    if paths.is_empty() {
-        // Deliberately also skips --prune: an empty (or mistyped) content dir
-        // must never wipe the whole table.
+    if posts.is_empty() {
+        // An empty content dir still migrates, which bootstraps a new database.
+        // It deliberately skips --prune: an empty (or mistyped) dir must never
+        // wipe the whole table.
         tracing::warn!(dir = %dir, "no .md files — nothing to do");
         return Ok(());
     }
 
-    let mut slugs = Vec::with_capacity(paths.len());
-    for path in &paths {
-        let cmd = parse_post(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let slug = cmd.slug.clone();
+    let mut slugs = Vec::with_capacity(posts.len());
+    for post in posts {
+        let slug = post.slug.clone();
         container
             .blog
             .upsert
-            .execute(cmd)
+            .execute(post)
             .await
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+            .map_err(|e| format!("{slug}: {e}"))?;
         tracing::info!(slug = %slug, "upserted");
         slugs.push(slug);
     }
@@ -188,7 +210,59 @@ async fn ingest(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
+
+    /// Runs ingest over `files` (name, extra frontmatter) with no database
+    /// configured, so reaching the database is an error of its own.
+    async fn ingest_error(files: &[(&str, &str)]) -> String {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("ingest-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temporary directory");
+        for (name, front) in files {
+            let post = format!("+++\ntitle = \"T\"\nsummary = \"S\"\n{front}\n+++\n\nBody\n");
+            std::fs::write(dir.join(name), post).expect("post");
+        }
+        let entries = files.iter().map(|(name, _)| Ok(dir.join(name)));
+        let error = ingest("posts", false, entries)
+            .await
+            .expect_err("no database is configured");
+        std::fs::remove_dir_all(&dir).expect("clean up");
+        error.to_string()
+    }
+
+    const DATE: &str = "date = \"2026-01-01T00:00:00Z\"";
+
+    // SEC-045: every post is checked before the first one is written.
+    #[tokio::test]
+    async fn a_malformed_post_aborts_before_database_work() {
+        let error = ingest_error(&[("a.md", DATE), ("b.md", "date = \"not-a-date\"")]).await;
+        assert!(error.contains("b.md") && error.contains("date"), "{error}");
+
+        let error = ingest_error(&[("a.md", DATE), ("Not A Slug.md", DATE)]).await;
+        assert!(
+            error.contains("Not A Slug.md") && error.contains("slug"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_repeated_slug_aborts_before_database_work() {
+        let copy = format!("{DATE}\nslug = \"a\"");
+        let error = ingest_error(&[("a.md", DATE), ("b.md", &copy)]).await;
+        assert!(
+            error.contains("a.md") && error.contains("b.md") && error.contains("`a`"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn valid_posts_reach_the_database_selection() {
+        let error = ingest_error(&[("a.md", DATE), ("b.md", DATE)]).await;
+        assert!(error.contains("DATABASE_URL"), "{error}");
+    }
 
     #[tokio::test]
     async fn partial_inventory_aborts_before_database_work() {
