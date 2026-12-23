@@ -42,6 +42,11 @@ RUN case "$(uname -m)" in \
  && rm "/tmp/$archive"
 WORKDIR /app
 
+# Compile with the toolchain inside the pinned image (SECURITY.md SEC-046).
+# rust-toolchain.toml names the 1.100 channel, and rustup would otherwise
+# download whatever patch release that is on the day of the build.
+ENV RUSTUP_TOOLCHAIN=$RUST_VERSION
+
 # Whole workspace: the Leptos app (apps/backend) depends on the Bounded
 # Contexts under crates/.
 COPY . .
@@ -72,7 +77,11 @@ ARG APP_BUILD
 # tool of its own, which nothing would have verified (SEC-040).
 ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=-crt-static" \
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=-crt-static"
-RUN cat apps/backend/style/parts/*.css > apps/backend/style/main.css \
+# The lockfile check comes first and on its own: cargo-leptos starts with an
+# unlocked `cargo metadata`, which rewrites a stale Cargo.lock, so `--locked`
+# passed through it would accept versions that no audit saw (SEC-046).
+RUN cargo metadata --locked --format-version 1 > /dev/null \
+ && cat apps/backend/style/parts/*.css > apps/backend/style/main.css \
  && cd apps/backend \
  && LEPTOS_HASH_FILES=true LEPTOS_HASH_FILE_NAME=/app/target/release/hash.txt \
     cargo leptos build --release --precompress \

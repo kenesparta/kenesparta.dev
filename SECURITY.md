@@ -1119,8 +1119,8 @@ The local updates reproduced each PR exactly: the #21 lock delta, #19's `audit.y
   changed, nor did `cargo-audit.json`. In `uv.json` only `0.12.24`, `0.13.0`, `0.12`, `0.13` and
   `latest` moved; the `0.12.19` entry the uv job installs is identical.
 - Docker: `docker build .` succeeded locally, the first local image build since SEC-014. It pulled
-  the pinned `114c7a44…` base, built the wasm (1m 21s) and the native release (1m 42s) under
-  `--locked`, and compiled the new `ctutils`, `rustls-webpki`, `webpki-roots`, `tokio` and `uuid`
+  the pinned `114c7a44…` base, built the wasm (1m 21s) and the native release (1m 42s) (not under
+  `--locked`, as this entry said until SEC-046), and compiled the new `ctutils`, `rustls-webpki`, `webpki-roots`, `tokio` and `uuid`
   and no `zstd` crate. The runtime image runs as `nonroot`. It was an `arm64` build on Apple
   Silicon; the publish run builds `amd64`. Inside the builder, rustup synced the `1.99` channel to
   1.99.1, as SEC-021's follow-up predicted.
@@ -1326,7 +1326,8 @@ The local updates reproduce each PR byte for byte: #29's lock delta, #28's `audi
     fetched the same `rust-std` tarball at 5 MB/s.
   - The third passed that step in 170 s. Inside the builder, rustup then synced the `1.100`
     channel and downloaded its own 1.100.0 (SEC-021's follow-up). cargo-leptos built the wasm
-    (`wasm-release`, 35 s) and the native release (1m 26s) under `--locked`. It compiled `toml`
+    (`wasm-release`, 35 s) and the native release (1m 26s), not under `--locked` as this entry
+    said until SEC-046. It compiled `toml`
     1.2.1, and none of `libsqlite3-sys`, `sqlx-sqlite` or `sqlx-mysql`.
 
   The runtime image (81.5 MB) runs as `nonroot`. Run against the dev database, it applied the
@@ -1858,6 +1859,28 @@ SEC-046.
 **Follow-ups.** `make leptos/build` and `cargo leptos build --release` on a workstation still download it once and keep
 it in the user's cache. Install Binaryen first to avoid that. Dependabot cannot bump these hashes: move them with
 cargo-leptos.
+
+### SEC-046 — Releases were built without `--locked`, by a floating compiler
+
+**Severity:** Low · **Status:** Fixed in code 2026-12-23 · **Where:** `Dockerfile`, `Makefile`
+
+**Finding.** The image build never passed `--locked`, although SEC-022 and SEC-024 said it did. cargo-leptos starts with an
+unlocked `cargo metadata`, so a `Cargo.lock` that lags behind a manifest is rewritten with versions that no audit saw.
+A `--locked` flag handed to cargo-leptos comes after that and accepts the new lock. The log of `v0.6.3` shows no such
+change. The compiler floated too: `rust-toolchain.toml` names the `1.100` channel, and rustup downloaded its current
+patch release during the build, whatever the pinned base image carries.
+
+**Change.** `cargo metadata --locked` runs before cargo-leptos in the same step and stops the build when the lock does not
+match. `make check` runs the same command, so a pull request fails first. `RUSTUP_TOOLCHAIN` selects the toolchain that
+the base image already has, so the digest that Dependabot bumps decides the compiler. The two old statements are
+corrected where they stand.
+
+**Verification.** The production image builds on arm64. Its log shows no toolchain download, no change to the lock and no
+`wasm-opt` download, so it covers SEC-040 as well. With one requirement raised and the lock left alone, the build stops
+at the new line, "cannot update the lock file". The amd64 build runs with the next release.
+
+**Follow-ups.** A new Rust patch release now arrives with the base image's digest and no longer by itself. The dev image
+still follows the channel.
 
 ## Open findings
 
