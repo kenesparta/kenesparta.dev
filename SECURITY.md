@@ -1762,10 +1762,9 @@ request that changes only the Dockerfile needs a local `docker build`.
 `apps/backend/src/telemetry.rs`, `crates/bc-blog/src/domain/model.rs`
 
 **Finding.** Nothing limited a request body or a post slug. A slug that the database rejects was written whole to the
-ERROR log, and JSON writes a control character as six bytes. On the release build of `8eff66e` with a local Postgres, a
-body of 4.4 MB produced 26.4 MB of log. The access log also recorded the user agent, the referrer and the path at any
-length: a 27,000-byte user agent wrote 54 KB, also on a request that the origin gate refused. CloudWatch bills by
-volume and the account's budget only sends a mail, so one anonymous client could raise the cost.
+ERROR log, and JSON writes a control character as six bytes, so one request could write an event several times its own
+size. The access log also recorded the user agent, the referrer and the path at any length, even on a request that the
+origin gate refused. CloudWatch bills by volume. Measured on the release build of `8eff66e` with a local Postgres.
 
 **Change.** Every route reads at most 16 KiB of body. The limit wraps the whole router, because `leptos_routes`
 registers the server functions on routes of its own. One rule, `is_valid_slug`, allows 1 to 200 characters of
@@ -1781,26 +1780,29 @@ One new test hung in 7 of 25 runs. Leptos stops every resource in the process fr
 and the tests list them while other pages render. The server does it once, before it listens, so production was not
 affected. `build_app` now lists them once per process, and 100 runs passed.
 
-**Follow-ups.** The Lambda and CloudWatch side of the cost was not measured.
+**Follow-ups.** The Lambda and CloudWatch side of the cost was not measured. A server function that gets too much body with
+no declared length answers 500 instead of 413. The Lambda Web Adapter declares the length of an ordinary request.
 
-### SEC-043 — A URL that is not UTF-8 panicked its request
+### SEC-043 — A URL that the router cannot decode panicked its request
 
 **Severity:** Low · **Status:** Fixed in code 2026-12-23 · **Where:** `apps/backend/src/http.rs`
 
-**Finding.** `leptos_router` 0.8.10 unwraps the UTF-8 decoding of route parameters and query values. A URL that decodes
-to anything else panicked its request task. The client got no response, and neither the access log nor the trace layer
+**Finding.** `leptos_router` 0.8.10 decodes route parameters and query values twice and unwraps the UTF-8 result. A path
+that is not UTF-8 after either round, or a query value that is not after the second, panicked its request task. The client got no response, and neither the access log nor the trace layer
 recorded the request. Only that request failed: the Lambda Web Adapter reported an invocation error, and the server and
 the requests around it carried on.
 
-**Change.** A middleware answers 400 when the path or the query does not decode to UTF-8. It decodes twice, as the
-router does with these values, so doubly encoded forms are refused too. Behind it, `CatchPanicLayer` turns any other
+**Change.** A middleware answers 400 to those URLs. The router's first decoding of a query replaces invalid bytes, so a
+Latin-1 query such as `?q=caf%E9` never panicked and is still served. Behind it, `CatchPanicLayer` turns any other
 panic in a handler into an empty 500 that carries the security headers and reaches both logs. The server's release
 profile unwinds, which the layer needs. The access log now uses the `percent-encoding` crate, already in the lock, in
 place of its own decoder.
 
 **Verification.** The tests failed on the previous code. Nine URLs in single and double encoding answer 400 with the
-security headers and an empty body. Valid UTF-8, a literal percent sign and a triple encoding are served as before. A
-handler that panics answers 500.
+security headers and an empty body. Valid UTF-8, a Latin-1 query, a literal percent sign and a triple encoding are served
+as before. A handler that panics inside the server's own middleware answers 500 with the security headers and is logged.
+
+The first version also refused Latin-1 queries, which production serves. A second review found it before the release.
 
 **Follow-ups.** `leptos_router` 0.8.13 fixes the decoding but does not resolve with the pinned `wasm-bindgen`. When it
 does, remove the 400 middleware, which also refuses a harmless `?q=50%25ab`. Keep `CatchPanicLayer`.
@@ -1817,8 +1819,8 @@ and left no event. The function's own log level also drops Lambda's per-invocati
 the origin gate answers, or a server error. Served assets and the missing favicon stay out of the log.
 
 **Verification.** The test failed on the previous code with an empty list. Through the real router it sends refused
-requests to both paths, a served file and the missing favicon. The server error comes from a small router with the same
-two layers, because no asset route fails on demand. Only the refusals and the error are logged.
+requests to both paths, a served file and the missing favicon. The server error comes from a handler that panics inside
+the same middleware, because no asset route fails on demand. Only the refusals and the error are logged.
 
 ### SEC-045 — A mistake in one post left production partly published
 
@@ -1832,9 +1834,10 @@ unapplied behind it. Two files with the same slug overwrote each other, status i
 database configuration is read. The error names the file, or both files. An empty content directory still applies the
 migrations, which bootstraps a new database, and still never prunes.
 
-**Verification.** The tests run ingest with no database configured. On the previous code a malformed date and a repeated
-slug both reported the missing configuration, so the check came too late. Now each reports its file, and valid posts
-get as far as the database selection.
+**Verification.** On the previous code a malformed date and a repeated slug both reported the missing database
+configuration, so the check came too late. Now each reports its file. Reading the posts is a function of its own that never
+sees the database configuration. The first version of these tests ran all of `ingest`, and would have written two test
+posts to any database that the shell named.
 
 **Follow-ups.** The writes are not one transaction. A database error halfway still leaves part of the posts stored, and
 running the command again repairs it.
