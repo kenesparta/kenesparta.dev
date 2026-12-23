@@ -10,7 +10,7 @@
 //! (personal-infra AD-12): a viewer-request CloudFront Function injects
 //! `true-client-ip`, and the distribution's cache policy forwards the
 //! `CloudFront-Viewer-*` geo headers. Locally none of them exist and the
-//! fields log as "-".
+//! fields are omitted.
 
 use std::time::Instant;
 
@@ -18,32 +18,25 @@ use axum::extract::Request;
 use axum::http::HeaderMap;
 use axum::middleware::Next;
 use axum::response::Response;
+use tracing_subscriber::filter::{EnvFilter, LevelFilter, Targets};
+use tracing_subscriber::prelude::*;
 
 /// The AWS SDK's crates, capped at `warn` whatever `RUST_LOG` says: at `info`
 /// `aws-config` logs the credentials it loaded — access key id and account id
 /// (SECURITY.md SEC-025). Credentials never belong in a log, debugging included.
-const AWS_SDK_CAP: [&str; 5] = [
-    "aws_config=warn",
-    "aws_sdk_dsql=warn",
-    "aws_sigv4=warn",
-    "aws_smithy_runtime=warn",
-    "aws_smithy_runtime_api=warn",
-];
+/// `Targets` matches by prefix, so a crate the SDK adds later is capped too.
+const AWS_SDK_TARGETS: &str = "aws_";
 
 /// Install the global JSON subscriber. `RUST_LOG` filters; `info` when unset.
 pub fn init() {
-    let filter = AWS_SDK_CAP.iter().fold(
-        tracing_subscriber::EnvFilter::try_from_default_env()
-            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        |filter, directive| match directive.parse() {
-            Ok(directive) => filter.add_directive(directive),
-            Err(_) => filter,
-        },
-    );
-    tracing_subscriber::fmt()
-        .json()
-        .flatten_event(true)
-        .with_env_filter(filter)
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let ceiling = Targets::new()
+        .with_default(LevelFilter::TRACE)
+        .with_target(AWS_SDK_TARGETS, LevelFilter::WARN);
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(ceiling)
+        .with(tracing_subscriber::fmt::layer().json().flatten_event(true))
         .init();
 }
 
@@ -61,47 +54,37 @@ pub async fn access_log(request: Request, next: Next) -> Response {
 
     let method = request.method().to_string();
     let headers = request.headers();
-    let client_ip = client_ip(headers);
+    let client_ip = header(headers, "true-client-ip");
     let country = header(headers, "cloudfront-viewer-country");
     let region = header(headers, "cloudfront-viewer-country-region-name");
     let city = header(headers, "cloudfront-viewer-city");
     let user_agent = header(headers, "user-agent");
-    let referer = header(headers, "referer");
+    let referer = headers
+        .get("referer")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|raw| url::Url::parse(raw).ok())
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .map(|url| url.origin().ascii_serialization());
 
     let started = Instant::now();
     let response = next.run(request).await;
 
+    let verified = crate::origin_gate::verified(&response);
     tracing::info!(
-        client_ip = %client_ip,
-        country = %country,
-        region = %region,
-        city = %city,
+        client_ip = verified.then_some(client_ip.as_str()),
+        country = verified.then_some(country.as_str()),
+        region = verified.then_some(region.as_str()),
+        city = verified.then_some(city.as_str()),
         method = %method,
         path = %path,
         status = response.status().as_u16(),
         latency_ms = started.elapsed().as_millis() as u64,
         user_agent = %user_agent,
-        referer = %referer,
+        referer = referer.as_deref().unwrap_or("-"),
         "request"
     );
 
     response
-}
-
-/// The viewer's IP. `true-client-ip` is authoritative: the CloudFront
-/// Function overwrites it unconditionally at the edge, so a client-sent value
-/// never survives. The `X-Forwarded-For` fallback only matters off-CloudFront
-/// (local dev) and is client-controlled — a hint, not an identity.
-fn client_ip(headers: &HeaderMap) -> String {
-    if let Some(ip) = headers.get("true-client-ip").and_then(|v| v.to_str().ok()) {
-        return ip.to_string();
-    }
-    headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .map(|ip| ip.trim().to_string())
-        .unwrap_or_else(|| "-".to_string())
 }
 
 /// Header value or `"-"`, percent-decoded: CloudFront encodes non-ASCII

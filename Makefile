@@ -60,23 +60,32 @@ secrets-view:
 secrets-rotate:
 	@sops updatekeys secrets/dev.enc.env secrets/prod.enc.env
 
-# The ingest binary is compiled with NO secret in its environment, and only
-# then executed under `sops exec-env`. A single `cargo run` under sops would
-# hand DATABASE_URL to every build.rs and proc-macro in the dependency graph
-# while it compiles (SEC-001 in SECURITY.md). `env -u` also drops a
-# DATABASE_URL inherited from the shell profile, so the build sees none at all;
-# `--locked` refuses to rewrite Cargo.lock on the side, so the binary only ever
-# links what the committed lockfile pins.
+# SEC-001/033: dependencies compile before runtime credentials are supplied.
+# Start with an empty environment and forward only toolchain and build paths.
 INGEST_BIN := $(or $(CARGO_TARGET_DIR),target)/debug/ingest
+
+override ingest_prune :=
+ifeq ($(PRUNE),1)
+override ingest_prune := --prune
+endif
 
 ## blog/build:    compila el CLI de ingest sin ningún secreto en el entorno (SEC-001)
 blog/build:
-	env -u DATABASE_URL cargo build --locked -p backend --no-default-features --features ingest --bin ingest
+	env -i PATH="$$PATH" HOME="$$HOME" \
+	  $${CARGO_HOME:+"CARGO_HOME=$$CARGO_HOME"} \
+	  $${RUSTUP_HOME:+"RUSTUP_HOME=$$RUSTUP_HOME"} \
+	  $${CARGO_TARGET_DIR:+"CARGO_TARGET_DIR=$$CARGO_TARGET_DIR"} \
+	  $${TMPDIR:+"TMPDIR=$$TMPDIR"} \
+	  cargo build --locked -p backend --no-default-features --features ingest --bin ingest
 
-## blog/ingest:   renderiza content/posts/*.md y hace upsert en la BD (ENV=dev|prod)
+## blog/ingest:   renderiza content/posts/*.md y hace upsert en la BD local
 ##                PRUNE=1 borra además los posts de la BD sin archivo .md (espejo exacto)
+# `env -u`: sops hands an empty --pristine environment to the shell as the whole
+# parent environment, so a file with no variables would select whatever database
+# the shell profile exports (SEC-035).
 blog/ingest: blog/build
-	sops exec-env $(SECRETS) '$(INGEST_BIN) content/posts $(if $(PRUNE),--prune)'
+	env -u DATABASE_URL sops exec-env --pristine "$(SECRETS)" \
+	  'unset DSQL_ENDPOINT DSQL_USER DSQL_SCHEMA; exec "$(INGEST_BIN)" content/posts $(ingest_prune)'
 
 ## blog/publish:  publica los posts en PRODUCCIÓN (Aurora DSQL, personal-infra §5.22)
 ##                Aplica las migraciones pendientes y hace upsert de content/posts.
@@ -96,4 +105,8 @@ blog/publish: blog/build
 	@endpoint="$$(terraform -chdir=$(PUBLISH_INFRA)/terraform output -json dsql_endpoints | jq -r '.blog // empty')"; \
 	test -n "$$endpoint" || { echo "no DSQL endpoint for blog in $(PUBLISH_INFRA)'s outputs"; exit 1; }; \
 	AWS_PROFILE='$(PUBLISH_PROFILE)' DSQL_ENDPOINT="$$endpoint" DSQL_USER=blog_owner DSQL_SCHEMA=blog \
-	  env -u DATABASE_URL $(INGEST_BIN) content/posts $(if $(PRUNE),--prune)
+	  env -u DATABASE_URL "$(INGEST_BIN)" content/posts $(ingest_prune)
+
+.PHONY: security/lint
+security/lint: ## Check publish safeguards with synthetic credentials and a stub ingest binary
+	python3 scripts/security_lint.py

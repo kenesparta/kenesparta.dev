@@ -1624,6 +1624,123 @@ The `Dockerfile` comment that called the base "the same index as budget's" is go
 `sha256:dfb4dfd6…` reported no finding, and the function runs that digest. `audit.yml` does not run for a PR that
 changes only a Dockerfile, so #39 had no checks.
 
+### SEC-033 — The ingest build inherits exported credentials
+
+**Severity:** High if the shell holds production credentials · **Status:** Fixed in code 2026-12-09 · **Where:** `Makefile:74`
+
+**Finding.** Both publishing targets run Cargo with only `DATABASE_URL` removed. A dependency's build script
+or procedural macro can read an exported AWS session, origin secret or age key with the privileges of the
+developer doing the build. The DSQL migration makes AWS credentials relevant to the same boundary as SEC-001.
+
+**Verification.** The new `make security/lint` target ran both recipes against a stand-in for Cargo. It observed
+the synthetic variables `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`,
+`ORIGIN_SECRET`, `ORIGIN_SECRET_PREVIOUS` and `SOPS_AGE_KEY`. The existing `DATABASE_URL` removal worked.
+This establishes inheritance. It provides no evidence that a dependency collected credentials.
+
+**Change and verification.** The ingest compiler now starts under `env -i` with only executable, home, toolchain, target and temporary
+directory paths. The locked build succeeds and the synthetic credential checks pass for both recipes. This
+addresses environment inheritance. Local build dependencies still run with the developer’s filesystem access.
+
+**Review, 2026-12-23.** The lint compared the build's environment with seven known names, so a recipe that
+unset exactly those seven passed while everything else leaked. It now fails on any name outside the recipe's
+own allowlist, and a synthetic unlisted credential proves it.
+
+### SEC-034 — Pruning can run without an affirmative choice or a complete inventory
+
+**Severity:** Medium · **Status:** Fixed in code 2026-12-09 · **Where:** `Makefile:79,99`, `apps/backend/src/bin/ingest.rs:135`,
+`apps/backend/src/persistence/blog_postgres.rs:174`
+
+**Finding.** Make treats any nonempty `PRUNE` as true. A caller setting `PRUNE=0` can delete stored posts
+absent from the checkout. Separately, ingest drops errors yielded by `read_dir` with `entry.ok()`. If a scan
+returns some paths and an error, the nonempty list passes the empty-directory guard and becomes the keep list
+for the delete.
+
+**Verification.** A stub ingest received `--prune` for both `0` and `false` on both Make targets. The partial
+inventory case was traced from directory enumeration to `delete_not_in` in source.
+
+**Change and verification.** Both Make targets now forward `--prune` only for an exact `PRUNE=1`. The CLI completes and sorts its
+directory inventory before opening the database. An entry error aborts the operation, and an empty inventory
+still skips deletion. The publishing lint covers both recipes. The Rust regression feeds a valid entry
+followed by an I/O error through the ingest operation with pruning enabled.
+
+### SEC-035 — Local ingest can select the production database
+
+**Severity:** Medium · **Status:** Fixed in code 2026-12-09 · **Where:** `Makefile:79`, `apps/backend/src/configuration.rs:81`,
+`apps/backend/src/bin/ingest.rs:128`
+
+**Finding.** `blog/ingest` starts the binary with the SOPS file's `DATABASE_URL` and the shell's DSQL settings.
+The Rust configuration checks `DSQL_ENDPOINT` first. With an exported production endpoint, role, schema and
+valid write-capable IAM credentials, a nominal dev ingest can run migrations and upserts against production.
+SEC-034 can extend the effect to deletions.
+
+**Verification.** Real SOPS 3.13.3, a disposable age key and a synthetic dotenv file confirmed that
+`exec-env` sets the URL from the file and forwards an existing `DSQL_ENDPOINT`. The publishing lint confirms
+both selectors reach the dev binary. The database selection and write path were verified in source.
+
+**Change and verification.** Local ingest now runs under `sops exec-env --pristine`, so the file supplies its database URL and
+shell DSQL settings cannot override it. The recipe also clears DSQL selectors supplied by the file before
+starting ingest. The synthetic publishing lint covers a conflicting file endpoint and stale shell selectors with pruning
+both enabled and disabled and checks the production endpoint, schema, owner and absence of `DATABASE_URL`.
+
+**Review, 2026-12-23.** `--pristine` does not hold for a file with no variables: SOPS then leaves the parent
+environment in place. SEC-025 plans to empty `secrets/prod.enc.env`, and the shell profile exports a
+`DATABASE_URL`, so `ENV=prod` would have migrated and written to that database. The recipe now removes the
+inherited URL before SOPS starts, and ingest stops because no database is configured. The lint covers it.
+
+### SEC-036 — Request telemetry retains URL query values
+
+**Severity:** Medium · **Status:** Fixed in code 2026-12-09 · **Where:** `apps/backend/src/telemetry.rs:69,84`, `apps/backend/src/http.rs:123`
+
+**Finding and verification.** The INFO request event logs the whole percent-decoded `Referer`. Same-origin
+referrers can include a previous page's query, so private search terms or tokens in a URL can reach CloudWatch.
+At DEBUG, the default span in the locked `tower-http` 0.7.1 also writes the current `request.uri()`. An
+in-process check of the real router found the referrer's synthetic query marker at INFO and DEBUG, and the
+current request's marker only at DEBUG.
+
+**Change and verification.** The access event now retains only the HTTP(S) referrer origin. Invalid or unsupported referrers
+produce a dash. HTTP trace spans record the request method and path. The router test checks captured
+INFO and DEBUG output for synthetic private URL components and checks the retained attribution origin.
+
+### SEC-037 — Origin refusals log unverified viewer identity
+
+**Severity:** Low · **Status:** Fixed in code 2026-12-09 · **Where:** `apps/backend/src/http.rs:113,124`, `apps/backend/src/telemetry.rs:64`
+
+**Finding and verification.** The access logger extracts the viewer IP and geography before the origin gate
+runs. A direct request that reaches the function and receives a 403 can therefore supply the identity recorded
+in that event. An in-process request without the origin credential produced a 403 and an INFO record carrying
+the supplied test IP and country. The impact is the integrity of request attribution.
+
+**Change and verification.** The gate marks responses after successful secret verification, including during rotation. The access
+logger uses that marker to include viewer IP and geography. Captured JSON from a refusal and from local
+gate-disabled traffic omits those fields. A verified request retains them, including decoded geography.
+
+### SEC-038 — The SDK logging ceiling can be overridden by a more specific filter
+
+**Severity:** Low · **Status:** Fixed in code 2026-12-09 · **Where:** `apps/backend/src/telemetry.rs:25,35`
+
+**Finding and verification.** SEC-025 intends a hard WARN ceiling for credential-related SDK targets. The
+subscriber adds crate-level directives to the same `EnvFilter` as `RUST_LOG`. The locked `tracing-subscriber`
+0.3.23 matches the most specific target first, so an operator's module-level setting can re-enable SDK
+diagnostics. With the real subscriber, an INFO marker on a synthetic SDK module was suppressed under the normal
+filter and emitted with a module-specific directive. A WARN control was emitted in both cases.
+
+**Change and verification.** The subscriber intersects the operator filter with an independent target-level WARN ceiling. The
+regression captures output from the production subscriber with a more specific SDK directive. It checks
+that SDK WARN survives, SDK INFO and DEBUG are suppressed, and application DEBUG follows the operator level.
+
+**Review, 2026-12-23.** The ceiling listed five crates and missed others that the SDK uses, such as
+`aws_runtime` and `aws_sdk_sso`. No credential was found in their output at the locked versions. The ceiling
+now covers every target that starts with `aws_`, so a crate that the SDK adds later is capped too.
+
+### SEC-039 — Exercise publishing and telemetry regressions in CI
+
+**Severity:** Low · **Status:** Fixed in code 2026-12-09 · **Where:** `.github/workflows/security-checks.yml`
+
+The existing dependency audits cover lockfiles. A separate read-only workflow now exercises the publishing
+recipes with synthetic inputs and runs the locked Rust workspace tests with the ingest feature on pull
+requests and pushes to main. Checkout uses the existing reviewed SHA with credential persistence disabled.
+Local verification covers both commands and actionlint. The first hosted run follows publication of the changes.
+
 ## Open findings
 
 SEC-026 closed with `v0.6.2`, and SEC-024 with SEC-028. Every finding of the 2026-08-23 audit
@@ -1635,6 +1752,26 @@ entries: `typst-resume`'s OIDC trust lists only the plain subject spelling and w
 if GitHub switches it to the immutable form (SEC-013 follow-up, fixed in personal-infra, not
 here); and `paste`/`proc-macro-error2` remain `unmaintained` warnings arriving through leptos
 (SEC-007). New findings get the next id and start here until fixed or accepted.
+
+### Remediation plan for the 2026-12-08 review
+
+1. **Publishing safeguards implemented on 2026-12-09.** SEC-033 through SEC-035 have regression coverage in
+   `make security/lint` and the partial-inventory Rust test.
+2. **Telemetry protections implemented on 2026-12-09.** SEC-036 through SEC-038 are covered by captured
+   JSON from the real router and subscriber at INFO and DEBUG.
+3. **CI regression checks implemented on 2026-12-09.** SEC-039 adds the publishing lint and locked Rust tests.
+
+**Lint verification.** The publishing lint passed on a temporary copy with the three recipe fixes. Negative
+fixtures detected exposed build credentials, incorrect prune flags in either direction, a stale DSQL selector,
+a wrong publishing cluster and removal of the Cargo lock flag. All publishing tools and credentials in these
+recipe checks were stand-ins.
+
+**Review baseline.** Application and release code at `2018609`. Clippy passed with warnings denied. All 71 Rust
+tests including doctests passed with `cargo test --locked --workspace --features backend/ingest`.
+The tests include the origin gate, CSP nonce, draft visibility and opaque client errors.
+`cargo audit --deny yanked --deny unsound` passed with the existing
+maintenance warnings for `paste` and `proc-macro-error2`. The frozen uv audit found no known vulnerabilities
+in 11 packages. Production data, logs and IAM were outside this repository review.
 
 ## Supply-chain verification record — 2026-08-23
 

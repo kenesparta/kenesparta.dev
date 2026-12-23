@@ -129,9 +129,9 @@ make secrets-view ENV=prod   # print decrypted secrets
 make secrets-rotate   # re-encrypt after changing recipients in .sops.yaml
 ```
 
-The only secret today is `DATABASE_URL`. Terraform decrypts `secrets/prod.enc.env`
-(carlpett/sops provider) and injects it into the Lightsail deployment; CI never
-sees the age key.
+The encrypted dotenv files supply `DATABASE_URL` to local tooling. The Lambda
+connects to Aurora DSQL with an IAM token. The age private key stays on the
+developer's machine.
 
 ## Writing Blog Posts
 
@@ -161,13 +161,17 @@ make blog/ingest             # into the dev database
 make blog/publish            # into PRODUCTION
 ```
 
-Both targets first compile the ingest binary with **no secret in the environment**
-(`make blog/build`), and only then run it under `sops exec-env` — a plain
-`cargo run` under sops would expose `DATABASE_URL` to every build script in the
-dependency tree (see `SECURITY.md`, SEC-001). The production Postgres has no
-network path from outside: `make blog/publish` opens an SSH tunnel to the
-container on the host (`~/.ssh/personal-infra`, `ubuntu@origin.kenesparta.dev`)
-and tears it down when the ingest exits.
+Both targets compile the locked ingest binary with only toolchain and build paths
+in its environment. `blog/ingest` uses the SOPS file’s `DATABASE_URL` and
+discards DSQL selectors from both the shell and the file.
+Only an exact `PRUNE=1` enables pruning. A directory-enumeration error aborts
+ingest before it connects to the database. `blog/publish` selects the Aurora DSQL cluster
+from `../personal-infra` and connects as `blog_owner` using the SSO profile.
+
+Run `make security/lint` to check which credentials reach the compiler, which
+database each recipe selects, and when it enables pruning. The check uses
+Python 3.9+, GNU Make and synthetic inputs in a temporary directory. An open
+violation produces a nonzero exit. See the [findings and remediation plan](SECURITY.md#remediation-plan-for-the-2026-12-08-review).
 
 ## Docker
 
@@ -260,10 +264,11 @@ make dev/destroy # Destroy resources
 - **ECR**: private repo `kenespartadev` — tags `vX.Y.Z` + `latest`, scan-on-push, lifecycle keeps the last 10 images
 
 ### Security
+
 - **IAM Roles**: OIDC federation for GitHub Actions (no long-lived credentials)
-- **Lightsail deploy**: the OIDC role runs a `terraform apply` scoped to the deployment resource after pushing to ECR
-- **Secrets**: sops/age-encrypted in the repo; decrypted by Terraform locally (`SOPS_AGE_KEY_FILE`) and in CI (`SOPS_AGE_KEY` repo secret)
-- **SSL/TLS**: ACM certificate for `kenesparta.dev` + `*.kenesparta.dev` (used by CloudFront); `DATABASE_URL` uses `sslmode=require`
+- **Lambda deploy** uses the OIDC role to point the blog function at the ECR digest that passed the scan.
+- **Secrets** for local tooling use SOPS and age. The release workflow obtains AWS credentials through OIDC.
+- **TLS** uses an ACM certificate at CloudFront and full hostname and certificate verification for DSQL.
 
 ### DNS
 - **Route53**: apex ALIAS `kenesparta.dev` → CloudFront

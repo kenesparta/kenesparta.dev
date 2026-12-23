@@ -120,7 +120,9 @@ pub fn build_app(state: ServerState) -> Router {
         // failures (5xx) at ERROR; it records no headers, so the CloudFront
         // origin-verify secret can never land in the logs. The access log is
         // outermost: one INFO event per page request with viewer IP + geo.
-        .layer(TraceLayer::new_for_http())
+        .layer(TraceLayer::new_for_http().make_span_with(|request: &Request| {
+            tracing::debug_span!("request", method = %request.method(), path = request.uri().path())
+        }))
         .layer(axum::middleware::from_fn(telemetry::access_log))
 }
 
@@ -141,6 +143,10 @@ mod tests {
     /// The real app over a pool that never connects: pages without data
     /// render normally, data routes fail fast with a 500.
     fn app() -> axum::Router {
+        app_with_gate(crate::origin_gate::OriginGate::disabled())
+    }
+
+    fn app_with_gate(origin_gate: crate::origin_gate::OriginGate) -> axum::Router {
         let pool = PgPoolOptions::new()
             .acquire_timeout(Duration::from_secs(1))
             .connect_lazy("postgres://nobody@127.0.0.1:1/none")
@@ -151,9 +157,121 @@ mod tests {
         build_app(ServerState {
             leptos_options,
             container: wire(pool),
-            origin_gate: crate::origin_gate::OriginGate::disabled(),
+            origin_gate,
             db_refresh: None,
         })
+    }
+
+    // Run in a fresh process so the global dispatcher and callsite caches have the
+    // same lifetime as the server. Parallel router tests exercise the same callsites.
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "invoked at INFO and DEBUG by telemetry_respects_privacy_and_origin_verification"]
+    async fn emit_telemetry_fixture() {
+        use crate::origin_gate::{HEADER, OriginGate};
+
+        crate::telemetry::init();
+        tracing::info!(target: "aws_config::fixture", "sdk-info");
+        tracing::debug!(target: "aws_config::fixture", "sdk-debug");
+        tracing::warn!(target: "aws_config::fixture", "sdk-warn");
+        tracing::info!(target: "aws_runtime::fixture", "sdk-info");
+        tracing::debug!("application-debug");
+
+        let gate = OriginGate::from_values(Some("fixture".into()), None, true).expect("gate");
+        for (gate, credential, expected) in [
+            (gate.clone(), None, StatusCode::FORBIDDEN),
+            (gate, Some("fixture"), StatusCode::PERMANENT_REDIRECT),
+            (OriginGate::disabled(), None, StatusCode::PERMANENT_REDIRECT),
+        ] {
+            let mut request = Request::get("/about/?private-request")
+                    .header("referer", "https://private-user:private-password@ref.example:8443/private-path?private-query#private-fragment")
+                    .header("true-client-ip", "192.0.2.9")
+                    .header("cloudfront-viewer-country", "XX")
+                    .header("cloudfront-viewer-country-region-name", "Test%20Region")
+                    .header("cloudfront-viewer-city", "Test%20City");
+            if let Some(value) = credential {
+                request = request.header(HEADER, value);
+            }
+            let response = app_with_gate(gate)
+                .oneshot(request.body(Body::empty()).expect("request"))
+                .await
+                .expect("router");
+            assert_eq!(response.status(), expected);
+        }
+    }
+
+    #[test]
+    fn telemetry_respects_privacy_and_origin_verification() {
+        use serde_json::Value;
+        for level in ["info", "debug"] {
+            let child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    "http::tests::emit_telemetry_fixture",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env(
+                    "RUST_LOG",
+                    format!("{level},aws_config::fixture=trace,aws_runtime::fixture=trace"),
+                )
+                .output()
+                .expect("run logging fixture");
+            assert!(
+                child.status.success(),
+                "{}",
+                String::from_utf8_lossy(&child.stderr)
+            );
+            let output = std::str::from_utf8(&child.stdout).expect("UTF-8 logs");
+            assert!(
+                !output.contains("private-"),
+                "private URL component in {level} logs"
+            );
+            let events: Vec<Value> = output
+                .lines()
+                // A single-threaded libtest may prefix the first event with its test name.
+                .filter_map(|line| line.find('{').map(|start| &line[start..]))
+                .map(|line| serde_json::from_str(line).expect("JSON event"))
+                .collect();
+            let messages: Vec<_> = events
+                .iter()
+                .filter_map(|event| event["message"].as_str())
+                .collect();
+            assert!(messages.contains(&"sdk-warn"));
+            assert!(!messages.contains(&"sdk-info"));
+            assert!(!messages.contains(&"sdk-debug"));
+            assert_eq!(messages.contains(&"application-debug"), level == "debug");
+            assert_eq!(
+                events
+                    .iter()
+                    .any(|event| event["span"]["path"] == "/about/"),
+                level == "debug"
+            );
+
+            let requests: Vec<_> = events
+                .iter()
+                .filter(|event| event["message"] == "request")
+                .collect();
+            assert_eq!(requests.len(), 3, "{level} events: {output}");
+            for record in &requests {
+                assert_eq!(record["method"], "GET");
+                assert_eq!(record["path"], "/about/");
+                assert_eq!(record["referer"], "https://ref.example:8443");
+                assert!(record["latency_ms"].is_number());
+            }
+            assert_eq!(requests[0]["status"], 403);
+            assert_eq!(requests[1]["status"], 308);
+            assert_eq!(requests[2]["status"], 308);
+            for (field, value) in [
+                ("client_ip", "192.0.2.9"),
+                ("country", "XX"),
+                ("region", "Test Region"),
+                ("city", "Test City"),
+            ] {
+                assert!(requests[0].get(field).is_none());
+                assert_eq!(requests[1][field], value);
+                assert!(requests[2].get(field).is_none());
+            }
+        }
     }
 
     async fn get(path: &str) -> (StatusCode, HeaderMap, String) {
