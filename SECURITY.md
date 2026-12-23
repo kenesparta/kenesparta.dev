@@ -1925,6 +1925,21 @@ change shows whether the runner pulls the same digest.
 
 **Follow-ups.** Dependabot does not read this pin. Check BuildKit in the Monday pass, beside `uv@` in `audit.yml`.
 
+### SEC-049 — The AWS account id was printed in public release logs
+
+**Severity:** Low · **Status:** Fixed in code 2026-12-23 · **Where:** `.github/workflows/publish-image.yml`
+
+**Finding.** The registry host comes from a step output so that the account id is never written in this repository. The run
+printed it anyway: ten lines of the `v0.6.3` log and the build record, an artifact that any signed-in user can download.
+The id is an identifier and not a credential (SEC-002 says the same of the role's ARN).
+
+**Change.** `configure-aws-credentials` masks the id, and the build record is no longer uploaded.
+
+**Verification.** Pending the next release: the log has to show the mask, and the deploy has to work with it.
+
+**Follow-ups.** The twelve build records from `v0.5.3` to `v0.6.3` and the old logs stay readable until they expire after
+90 days or the owner deletes them.
+
 ## Open findings
 
 SEC-026 closed with `v0.6.2`, and SEC-024 with SEC-028. Every finding of the 2026-08-23 audit

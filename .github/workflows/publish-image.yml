@@ -87,6 +87,9 @@ jobs:
           # The registry host is the login step's output, not a literal; like
           # every value here it reaches the action as an input, never a shell.
           tags: |
+          # These logs are public, and the registry host starts with the account
+          # id (SEC-049).
+          mask-aws-account-id: true
             ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ github.ref_name }}
           # The home-page footer's release stamp (Dockerfile ARGs). ref_name is
           # the tag this run was triggered by, which the `on:` filter limits
@@ -111,6 +114,9 @@ jobs:
           # Dependabot does not bump this: move it by hand, a week after a release.
           driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
             org.opencontainers.image.source=${{ github.event.repository.html_url }}
+        env:
+          # The build record is a public artifact and holds the registry host (SEC-049).
+          DOCKER_BUILD_RECORD_UPLOAD: false
 
       # The scan gate (personal-infra SEC-11): ECR's basic scan of the pushed
       # digest must report no critical or high finding, or nothing is deployed.
