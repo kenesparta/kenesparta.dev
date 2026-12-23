@@ -9,7 +9,7 @@ from pathlib import Path
 KIND = r"(?:feat|fix|docs|test|refactor|perf|build|ci|chore|style|revert|security|deps)"
 # Dependabot and GitHub's Revert button generate the names after the first alternative.
 BRANCH = re.compile(KIND + r"/[a-z0-9]+(?:-[a-z0-9]+)*|dependabot/\S+|revert-[0-9]+-\S+")
-SUBJECT = re.compile(KIND + r"(?:\([a-z0-9][a-z0-9._/-]*\))?!?: \S[^\r\n]*|Revert \"[^\r\n]+\"")
+SUBJECT = re.compile(KIND + r"(?:\([a-z0-9][a-z0-9._/-]*\))?!?: \S[^\r\n]*|(?:Revert|Reapply) \"[^\r\n]+\"")
 NUMBER = r"(?:0|[1-9][0-9]*)"
 DEFAULT_RELEASE_PATTERN = rf"refs/tags/v{NUMBER}\.{NUMBER}\.{NUMBER}"
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -34,7 +34,9 @@ def subject(value, where):
 
 
 def pr(args):
-    branch(args.branch)
+    # A fork's branch keeps the name its author gave it, and never reaches this repository.
+    if not args.fork:
+        branch(args.branch)
     subject(args.title, "the PR title")
     require(SHA.fullmatch(args.base) and SHA.fullmatch(args.head), "Supply full base and head commit SHAs.")
     require(git("rev-parse", "--is-shallow-repository") == "false", "Fetch full history to check all PR commits.")
@@ -141,6 +143,7 @@ def main():
     commands.add_parser("branch").add_argument("branch")
     commands.add_parser("subject").add_argument("subject")
     pull = commands.add_parser("pr", help="validate branch, PR title and all new non-merge commits")
+    pull.add_argument("--fork", action="store_true", help="do not check the branch name of a fork")
     for field in ("branch", "title", "base", "head"):
         pull.add_argument(field)
     tag = commands.add_parser("release", help="check a full tag ref and commit against fetched origin/main")

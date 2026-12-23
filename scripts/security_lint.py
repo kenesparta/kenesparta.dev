@@ -1,5 +1,6 @@
-"""Check the publishing Make recipes with synthetic credentials, and that no plaintext secret can be committed."""
+"""Check the publishing and secret recipes with synthetic values, and that no plaintext secret can be committed."""
 
+import re
 import shutil
 import subprocess
 import sys
@@ -34,7 +35,7 @@ def stub(path: Path, body: str) -> None:
     path.chmod(0o700)
 
 
-def install_probes(work: Path) -> Path:
+def install_probes(work: Path, jq: str) -> Path:
     tools = work / "tools"
     tools.mkdir()
     (tools / "env").symlink_to("/usr/bin/env")
@@ -52,6 +53,7 @@ shift
 if [ "$1" = --pristine ]; then
     shift
     [ "$#" = 2 ]
+    printf '%s\\n' "$1" > sops.file
     # sops leaves the parent environment in place when the file has no variables.
     if [ -e sops.empty ]; then exec /bin/sh -c "$2"; fi
     # The local target must use the URL even if the file also defines DSQL.
@@ -63,8 +65,12 @@ export DATABASE_URL=lint-from-file
 exec /bin/sh -c "$2"
 """)
     # Only the output lookup is simulated. Neither AWS nor Terraform state is used.
-    stub(tools / "terraform", """printf '%s\\n' '{"blog":"lint.invalid"}'""")
-    stub(tools / "jq", """read -r json && printf '%s\\n' lint.invalid""")
+    # The recipe has to pick its own cluster out of two, with the real jq.
+    stub(tools / "terraform", """
+[ "$2 $3 $4" = "output -json dsql_endpoints" ]
+printf '%s\\n' '{"other":"wrong.invalid","blog":"lint.invalid"}'
+""")
+    (tools / "jq").symlink_to(jq)
     executable = work / "target/debug/ingest"
     executable.parent.mkdir(parents=True)
     stub(executable, r"""
@@ -73,7 +79,7 @@ printf '%s\n' "$@" > ingest.args
 if [ "${DATABASE_URL:-}" = lint-from-file ]; then echo file-url; fi > ingest.db
 if [ -n "${DSQL_ENDPOINT:-}" ]; then echo dsql; fi >> ingest.db
 if [ "${DATABASE_URL+x}" ]; then echo url; fi >> ingest.db
-if [ "${DSQL_ENDPOINT:-}" = lint.invalid ] && [ "${DSQL_USER:-}" = blog_owner ] &&
+if [ "${AWS_PROFILE:-}" = lint ] && [ "${DSQL_ENDPOINT:-}" = lint.invalid ] && [ "${DSQL_USER:-}" = blog_owner ] &&
    [ "${DSQL_SCHEMA:-}" = blog ]; then echo publish-db; fi >> ingest.db
 """)
     return tools
@@ -83,8 +89,36 @@ def lines(path: Path) -> list[str]:
     return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
 
 
-def check_recipes(work: Path, make: str) -> list[str]:
-    tools = install_probes(work)
+def check_build_text() -> list[str]:
+    """What blog/build names, for a variable that it forwards only when the shell sets it."""
+    text = (ROOT / "Makefile").read_text(encoding="utf-8")
+    recipe = re.search(r"^blog/build:.*\n((?:\t.*\n)+)", text, re.MULTILINE)
+    names = set(re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)=", recipe[1])) if recipe else {"no recipe"}
+    extra = sorted(names - BUILD_ALLOWED)
+    return [f"SEC-033 blog/build can pass to Cargo: {', '.join(extra)}"] if extra else []
+
+
+def check_rotation(work: Path, make: str) -> list[str]:
+    """SEC-051: a new data key, then the new recipients, without a question, up to the first failure."""
+    files = ("secrets/dev.enc.env", "secrets/prod.enc.env")
+    steps = [step for file in files for step in (f"rotate --in-place {file}", f"updatekeys --yes {file}")]
+    findings = []
+    for failing in (None, *steps):
+        case = work / f"rotate-{steps.index(failing) if failing else 'all'}"
+        (case / "tools").mkdir(parents=True)
+        stub(case / "tools/sops", f"""printf '%s\\n' "$*" >> calls\n[ "$*" != '{failing}' ]""")
+        result = subprocess.run(
+            [make, "-s", "-f", str(ROOT / "Makefile"), "secrets-rotate"], cwd=case,
+            env={"PATH": str(case / "tools"), "LC_ALL": "C"}, stdin=subprocess.DEVNULL, capture_output=True,
+        )
+        expected = steps[: steps.index(failing) + 1] if failing else steps
+        if lines(case / "calls") != expected or bool(result.returncode) != bool(failing):
+            findings.append(f"SEC-051 secrets-rotate is wrong when {failing or 'nothing'} fails")
+    return findings
+
+
+def check_recipes(work: Path, make: str, jq: str) -> list[str]:
+    tools = install_probes(work, jq)
     makefile = work / "Makefile"
     shutil.copyfile(ROOT / "Makefile", makefile)
     environment = {
@@ -133,7 +167,12 @@ def check_recipes(work: Path, make: str) -> list[str]:
         args = lines(case / "cargo.args")
         if "build" not in args or not {"--locked", "--frozen"}.intersection(args):
             findings.add(f"SEC-001 {target} must compile ingest with a locked dependency graph")
-        actual = "--prune" in lines(case / "ingest.args")
+        ingest_args = lines(case / "ingest.args")
+        if [arg for arg in ingest_args if arg != "--prune"] != ["content/posts"]:
+            findings.add(f"{target} must read content/posts and nothing else")
+        if target == "blog/ingest" and lines(case / "sops.file") != ["secrets/dev.enc.env"]:
+            findings.add("SEC-035 blog/ingest must use the dev secrets file unless ENV says otherwise")
+        actual = "--prune" in ingest_args
         if actual != (prune == "1"):
             findings.add(f"SEC-034 {label} {'added' if actual else 'omitted'} --prune")
         databases = set(lines(case / "ingest.db"))
@@ -159,27 +198,37 @@ def check_secret_files() -> list[str]:
     findings = []
     for path in (
         ".env", ".env.local", "apps/backend/.env", "secrets/prod.env", "secrets/prod.env.bak",
-        "secrets/dev.dec.env", "secrets/keys.txt", "keys.txt", "deploy.pem",
+        "secrets/dev.dec.env", "secrets/keys.txt", "keys.txt", "deploy.pem", "deploy.key",
+        "prod.env", "apps/backend/prod.env", ".envrc",
     ):
         if git("check-ignore", "-q", "--no-index", path).returncode:
             findings.append(f"SEC-052 .gitignore would let {path} be committed")
-    tracked = git("ls-files", "secrets").stdout.split()
+    # NUL-separated: git quotes other names, and one with a space would be split.
+    tracked = [path for path in git("ls-files", "-z", "secrets").stdout.split("\0") if path]
     if not tracked:
         findings.append("SEC-052 no encrypted file is tracked under secrets/")
     for path in tracked:
-        for line in lines(ROOT / path):
-            name, _, value = line.partition("=")
-            if line and not name.startswith("sops_") and not value.startswith("ENC["):
-                findings.append(f"SEC-052 {path} holds {name[:40]} in plaintext")
+        if not (ROOT / path).is_file():
+            findings.append(f"SEC-052 {path} is tracked but cannot be read")
+        for number, line in enumerate(lines(ROOT / path), 1):
+            name, separator, value = line.partition("=")
+            # sops encrypts comments, and leaves an empty value or comment as it is.
+            harmless = line in ("", "#") or line.startswith("#ENC[") or (separator and not value)
+            if not harmless and not name.startswith("sops_") and not value.startswith("ENC["):
+                # Without a separator the whole line may be the secret.
+                what = name[:40] if separator and not name.startswith("#") else f"line {number}"
+                findings.append(f"SEC-052 {path} holds {what} in plaintext")
     return findings
 
 
 def main() -> int:
     make = shutil.which("make")
-    if not make:
-        sys.exit("security lint requires GNU Make")
+    jq = shutil.which("jq")
+    if not make or not jq:
+        sys.exit("security lint requires GNU Make and jq")
     with tempfile.TemporaryDirectory(prefix="blog-security-") as directory:
-        findings = check_recipes(Path(directory), make) + check_secret_files()
+        work = Path(directory)
+        findings = check_recipes(work, make, jq) + check_build_text() + check_rotation(work, make) + check_secret_files()
     for finding in findings:
         print(finding, file=sys.stderr)
     if findings:
