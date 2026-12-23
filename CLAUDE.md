@@ -171,8 +171,11 @@ Each post is stored twice: `content` (rendered HTML, what the pages display) and
 `ingest` applies pending migrations before it upserts, and it is the only thing that
 does: the web server never migrates. So a fresh local database needs one
 `make blog/ingest` before the dev server can list anything, and a release whose code
-needs a new migration needs `make blog/publish` **before** its tag. A local database
-created before the DSQL baseline (2026-11-16) must be recreated:
+needs a new migration needs `make blog/publish` **before** its tag. Recreate a local
+database that was created before the DSQL baseline (2026-11-16), or by another major
+version of the postgres image. Postgres refuses the volume of another major version and
+exits without changing it, but `up -d postgres` still reports success: look for "there
+appears to be PostgreSQL data in" in `docker logs kenespartadev-db`. To recreate it, run
 `docker compose -f docker-compose.dev.yml rm -s -f postgres && docker volume rm kenespartadev_pg-data`, then
 `docker compose -f docker-compose.dev.yml up -d postgres` and `make blog/ingest`. Never `down -v`: it
 also deletes the dev container's cargo and target caches.

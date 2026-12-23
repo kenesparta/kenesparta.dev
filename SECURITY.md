@@ -2105,6 +2105,54 @@ order.
 **Follow-ups.** None. Right after the deletion the API still returned the 27 deployment records, with the last one marked
 inactive. They hold nothing private.
 
+### SEC-056 — The week's action pins, crates, Playwright and dev database
+
+**Severity:** Low · **Status:** Fixed in code 2026-12-23, first used by the next release · **Where:** `.github/workflows/`,
+`Cargo.lock`, `apps/backend/end2end/`, `docker-compose.dev.yml`
+
+**Finding.** Four Dependabot PRs were open. Two of the actions run in the release job, next to the AWS session, and one PR
+moves the dev database to a new major version.
+
+**Change.**
+
+| Pin | From | To | Published | PR |
+|---|---|---|---|---|
+| `taiki-e/install-action` | v2.90.11 | v2.91.2 `796b71f4` | 2026-12-15 | #50 |
+| `aws-actions/configure-aws-credentials` | v6.3.1 | v6.3.3 `78968351` | 2026-12-15 | #50 |
+| `aws-actions/amazon-ecr-login` | v2.2.0 | v2.2.1 `4e2d8e39` | 2026-12-11 | #50 |
+| `tokio` | 1.54.1 | 1.54.2 | 2026-12-11 | #78 |
+| `tracing-subscriber` | 0.3.23 | 0.3.24 | 2026-12-14 | #78 |
+| `aws-config` | 1.13.2 | 1.13.3 | 2026-11-17 | #78 |
+| `playwright` | 1.65.3 | 1.66.0 | 2026-12-10 | #79 |
+| `postgres` (dev database) | 18-alpine | 19-alpine `6b82e2d3` | 2026-12-17 | #80 |
+
+`aws-config` brings eight more AWS crates and `indexmap` 2.15.0. The changes are byte for byte those of the four PRs.
+
+**Verification.**
+
+- Actions: every SHA is the commit its upstream tag names. `install-action` still installs `cargo-audit` 0.23.0 and
+  `uv` 0.12.19, with the same checksums. In the two AWS actions the OIDC, assume-role, export, masking and `registry`
+  code is unchanged. Their `dist/` was compared with the source and the locked npm packages, not rebuilt.
+- Crates: the 12 archives match the crates.io index and their upstream source. None is yanked, has a build script or has an
+  advisory. `aws-smithy-types`, `-runtime-api`, `-schema` and `-http-client` were one day old. The week-old rule does not
+  cover crates (SEC-019), so they were compared with the release commit in smithy-rs. Not every new line was read.
+- Logs: `tracing-subscriber` 0.3.24 can add the sources of an error to a span field. No span here records an error, and
+  the captured-log tests of SEC-036 to SEC-038 pass.
+- Playwright: the lock matches PyPI, and the attestation of the macOS wheel names Microsoft's release workflow.
+- PostgreSQL 19.0 is the final release of 2026-11-19, from Docker's official image. The migration and `ingest` ran on it
+  twice with the same result. It refuses a volume made by 18 and leaves its data unchanged, and 18 refuses one made by 19.
+- `make check` and `make security` pass. The production image, built for arm64 with these versions, passed all 21 end-to-end
+  tests against PostgreSQL 19 with a published post.
+
+**Follow-ups.**
+- No pull request runs the two AWS actions, and no test signs in to AWS. On the next release, check the role step, both ECR
+  logins and that the account id is still masked. `make blog/publish` is the first use of the SSO login with these crates.
+- `dsql.rs` asks for `BehaviorVersion::latest()`, so a lock change alone can change SDK defaults. Here it only adds a
+  5-minute read timeout to the SSO and STS clients. Review credential refresh when `aws-runtime` or
+  `aws-credential-types` moves.
+- `tracing-serde` 0.2.1 extends error sources to log events. Check for errors logged as values when it is proposed.
+- #34, #38 and #49 moved Playwright from 1.64.1 to 1.65.3 with no entry here.
+
 ## Open findings
 
 **Pending on 2026-12-23:** none.
