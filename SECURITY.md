@@ -1981,6 +1981,25 @@ page of another release, a site that never answers and a restore that fails. Wit
 **Follow-ups.** The previous image has to work with the new schema, because `make blog/publish` runs before the tag. After
 a rollback the version number is spent, since ECR's version tags are immutable. Release the fix as the next one.
 
+### SEC-051 — Rotating the secret files kept the old data key
+
+**Severity:** Low · **Status:** Fixed in code 2026-12-23 · **Where:** `Makefile`
+
+**Finding.** `make secrets-rotate` ran `sops updatekeys`, which wraps the existing data key for the new recipients. SOPS keeps
+that key on every edit too. A removed recipient that saved the data key could therefore read every later version of the
+file. SEC-002 names this target as the way to rotate. The recipient changed once, in `c4dc474`, which generated new data
+keys by hand and had no entry here.
+
+**Change.** The target runs `updatekeys` and then `sops rotate` for each file, and stops at the first failure.
+
+**Verification.** With disposable keys and synthetic files, the old key and the old wrapped data key opened a file written
+after `updatekeys`, and failed on one written after the new target. The new recipient reads both files. A broken first
+file stops the run and leaves the second untouched. The real files were not opened or changed.
+
+**Follow-ups.** Rotation protects later versions only, because the history of this repository is public: after a compromise,
+change the values too. `secrets/prod.enc.env` still holds the `DATABASE_URL` of the host destroyed on 2026-11-27, and
+SEC-025 planned to remove it.
+
 ## Open findings
 
 SEC-026 closed with `v0.6.2`, and SEC-024 with SEC-028. Every finding of the 2026-08-23 audit

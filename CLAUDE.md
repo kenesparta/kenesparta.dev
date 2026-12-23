@@ -147,7 +147,7 @@ requires `DATABASE_URL` (no default — it fails fast without it).
 make secrets              # edit secrets/dev.enc.env in $EDITOR
 make secrets-prod         # edit secrets/prod.enc.env
 make secrets-view ENV=prod
-make secrets-rotate       # after changing recipients in .sops.yaml
+make secrets-rotate       # after changing recipients in .sops.yaml: new recipients and a new data key (SEC-051)
 ```
 The age private key lives at `~/.config/sops/age/keys.txt` (never in the repo);
 the Makefile exports `SOPS_AGE_KEY_FILE` because sops' macOS default path differs.
