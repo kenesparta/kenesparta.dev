@@ -5,12 +5,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Project Overview
 
 This is a personal portfolio website: plain HTML pages, rendered on the server with Leptos and served by Axum, with no
-JavaScript and no WebAssembly (SECURITY.md SEC-057). It runs as the AWS **Lambda function `blog`** in the account `personal-infra-prod`, behind CloudFront, from
-an image published to a private **ECR** repository (`kenespartadev`); the AWS Lambda Web Adapter inside the image
-replays each invocation as an HTTP request to the unchanged server (personal-infra rev 2.33, AD-18). CI's only AWS
-access is an OIDC role, from `v*` tags only, that can push to that one repository and point that one function at the
-pushed digest. Blog posts are Markdown files in `content/posts/` ingested into **Aurora DSQL** (personal-infra
-AD-19), reached with IAM tokens: there is no database password anywhere.
+JavaScript and no WebAssembly (SECURITY.md SEC-057). It runs as the AWS **Lambda function `blog`** in the account
+`personal-infra-prod`, behind CloudFront, from an image published to a private **ECR** repository (`kenespartadev`);
+the AWS Lambda Web Adapter inside the image replays each invocation as an HTTP request to the unchanged server
+(personal-infra rev 2.33, AD-18). CI's only AWS access is an OIDC role, from `v*` tags only, that can push to that one
+repository and point that one function at the pushed digest. Blog posts are Markdown files in `content/posts/`
+ingested into **Aurora DSQL** (personal-infra AD-19), reached with IAM tokens: there is no database password anywhere.
 
 The public name has reached this function since personal-infra moved the blog on 2026-11-17 (its N9 and N10). The
 old Lightsail host and its Postgres were stopped and then destroyed with the old account on 2026-11-27 (its N13).
@@ -135,7 +135,11 @@ dependency for an advisory — and read it before changing any of those.
 make dev/up          # docker compose: server + PostgreSQL, DATABASE_URL wired
 ```
 Compose watches `apps/backend`, `crates` and `Cargo.lock` and restarts the container after a change, which compiles
-what changed. Reload the browser yourself: the pages have no script that could do it.
+what changed. Reload the browser yourself: the pages have no script that could do it. After a build that fails, this
+terminal may not show the next one. Follow it from another terminal:
+```bash
+docker compose -f docker-compose.dev.yml logs -f leptos-dev
+```
 
 Or on the host (needs the dev DB: `docker compose -f docker-compose.dev.yml up -d postgres`):
 ```bash

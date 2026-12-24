@@ -135,9 +135,9 @@ fn with_middleware(router: Router, origin_gate: OriginGate) -> Router {
         .fallback_service(router)
         .layer(axum::middleware::from_fn(seo::rewrite_markdown_suffix))
         // Collapse trailing slashes before routing (outside the rewrite, so it
-        // sees the public URI). `/blog/` otherwise reaches the context-less
-        // error handler and the data resource panics the worker — a crafted
-        // URL must not take a thread down.
+        // sees the public URI). `/blog/` would otherwise reach the context-less
+        // error handler and, before this, panicked the worker inside the page's
+        // query — a crafted URL must not take a thread down.
         .layer(axum::middleware::from_fn(seo::redirect_trailing_slash))
         // Before the redirect too, which would otherwise repeat a refused URL.
         .layer(axum::middleware::from_fn(refuse_undecodable_url))

@@ -272,6 +272,10 @@ setup is CloudFront/Caddy in front. If leptos ever adds a second inline-script
 mechanism, the nonce covers it only if the framework stamps it; the e2e suite
 would catch that as a violation.
 
+*2026-12-24:* SEC-057 replaces the page policy above. Pages carry no script, so
+the policy has no script source and no nonce. The other headers and the fallback
+policy still apply.
+
 ### SEC-006 — Mutable trust anchors in the Docker builds
 
 **Severity:** Medium · **Status:** Fixed 2026-08-23 · **Where:** `Dockerfile`, `Dockerfile.dev`
@@ -494,6 +498,8 @@ build of 2026-08-25 and carries a `linux/amd64` manifest.
   only with a way to pin that download; the payoff would be dropping the manual
   `wasm-bindgen = "=0.2.104"` coupling.
 - `paste` and `proc-macro-error2` remain `unmaintained` warnings via leptos (SEC-007), unchanged.
+- *2026-12-24:* the build no longer uses cargo-leptos (SEC-057), so its pin and the reason to hold
+  it at 0.2.46 no longer apply.
 
 ### SEC-015 — TypeScript 7 stopped including `@types/node` implicitly; the week's pins reviewed
 
@@ -1864,6 +1870,8 @@ SEC-046.
 **Follow-ups.** `make leptos/build` and `cargo leptos build --release` on a workstation still download it once and keep
 it in the user's cache. Install Binaryen first to avoid that. Dependabot cannot bump these hashes: move them with
 cargo-leptos.
+
+*2026-12-24:* the build no longer runs `wasm-opt` or cargo-leptos (SEC-057), so the pin and its hashes are gone.
 
 ### SEC-046 — Releases were built without `--locked`, by a floating compiler
 

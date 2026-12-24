@@ -1,7 +1,8 @@
 # kenesparta.dev
 
 Personal portfolio website: plain HTML pages, rendered on the server with Rust. A browser gets no JavaScript and no
-WebAssembly. It runs as an AWS Lambda function behind CloudFront. `CLAUDE.md` has the full architecture notes, and `SECURITY.md` records every security decision.
+WebAssembly. It runs as an AWS Lambda function behind CloudFront. `CLAUDE.md` has the full architecture notes, and
+`SECURITY.md` records every security decision.
 
 ## Tech Stack
 
