@@ -2153,6 +2153,55 @@ moves the dev database to a new major version.
 - `tracing-serde` 0.2.1 extends error sources to log events. Check for errors logged as values when it is proposed.
 - #34, #38 and #49 moved Playwright from 1.64.1 to 1.65.3 with no entry here.
 
+### SEC-057 — The pages needed scripts that the site did not
+
+**Severity:** Low · **Status:** Fixed in code 2026-12-24, first used by the next release · **Where:**
+`apps/backend/src/markup.rs` (new), `security.rs`, `http.rs`, `app.rs`, `app/api.rs`, both Dockerfiles, `Makefile`, the
+e2e suite
+
+**Finding.** Every page loaded a WebAssembly bundle that took it over, though nothing on the site is interactive. For that
+bundle the policy of SEC-004 allowed a nonce, the site's own scripts and `'wasm-unsafe-eval'`, `/api` answered public
+server functions, and the release build ran cargo-leptos, `wasm-opt` and a second compile target. The pages also named
+the framework in comments, ids and paths.
+
+**Change.**
+- The server sends finished HTML and no script. The `hydrate` build, `/api` and the client crates are gone. `/api/*` is an
+  ordinary 404.
+- The policy of a page has no script source, and `default-src 'none'` refuses every script: `default-src 'none';
+  style-src 'self'; img-src 'self' https://cdn.kenesparta.dev; font-src https://cdn.kenesparta.dev; base-uri 'none';
+  form-action 'none'; frame-ancestors 'none'`. It is a constant, so there is no nonce. It goes on every HTML response,
+  and the other headers and the fallback policy of SEC-004 do not change. JSON-LD blocks are data, which the policy does
+  not concern.
+- `markup::plain_html` removes the framework's two placeholders and what follows the last `</html>`. The text and the
+  comments of a post stay.
+- The text of `<title>` is escaped. `leptos_meta` writes it as it is, so a post title with `</title>` in it ended the
+  element. Only the author writes titles.
+- The build is `cargo build --locked`, in the pinned image and with no other tool. This retires the cargo-leptos pin of
+  SEC-006 and SEC-014 and the `wasm-opt` pin of SEC-040. SEC-046 needs no separate lockfile check now. No version in
+  `Cargo.lock` moved.
+- The stylesheet moved from `/pkg/` to `/assets/`, still with a content hash and a year of cache. The access log treats
+  `/assets/` as SEC-044 treated `/pkg/`.
+
+**Verification.**
+- `make check` (89 Rust tests) and `make security` pass. The router tests fail a page that holds a marker, a comment or a
+  script that is not JSON-LD, and they check the exact policy, the length and `HEAD`. One post holds `<!>`, `</html>`,
+  `</title>` and a comment in its fields, and all of it survives.
+- An early version of this change lost the title, the canonical link and the share tags of some posts, because the awaited
+  part of the page ran outside the context of its request. A test now sends 200 requests at once on several threads. It
+  failed on that version. The image then answered 600 requests, 24 at a time, with the same page.
+- The production image, built for arm64, passed the 37 end-to-end tests in Chromium, Firefox and WebKit, with a published
+  post and a draft. They load each page under the enforced policy, see no script or fetch, and see an injected inline
+  script refused.
+- Compared with the live site, or with the previous commit for the blog: the same HTML except for the markers, the scripts
+  and the escaped title, and the same pixels at two widths in the three browsers except for the release stamp.
+
+**Follow-ups.**
+- personal-infra names `/pkg/*` as the path the edge may cache for this site. Until it says `/assets/*`, the stylesheet
+  comes from the function each time. The browser still keeps it for a year.
+- The `wasm-bindgen` pin that held `leptos_router` back (SEC-043) is gone. Trying 0.8.13 is a separate change.
+- A Markdown table with column alignment gets inline styles, which `style-src 'self'` refuses, as it did before. The
+  columns show unaligned.
+
 ## Open findings
 
 **Pending on 2026-12-23:** none.

@@ -4,8 +4,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-This is a personal portfolio website built with Leptos (Rust full-stack web framework) using Axum as the backend
-server. It runs as the AWS **Lambda function `blog`** in the account `personal-infra-prod`, behind CloudFront, from
+This is a personal portfolio website: plain HTML pages, rendered on the server with Leptos and served by Axum, with no
+JavaScript and no WebAssembly (SECURITY.md SEC-057). It runs as the AWS **Lambda function `blog`** in the account `personal-infra-prod`, behind CloudFront, from
 an image published to a private **ECR** repository (`kenespartadev`); the AWS Lambda Web Adapter inside the image
 replays each invocation as an HTTP request to the unchanged server (personal-infra rev 2.33, AD-18). CI's only AWS
 access is an OIDC role, from `v*` tags only, that can push to that one repository and point that one function at the
@@ -28,16 +28,16 @@ the Makefile `blog/*`/`secrets*` targets, the workflows, CI trust (action pins, 
 dependency for an advisory — and read it before changing any of those.
 
 **Tech Stack:**
-- **Frontend/Backend**: Leptos 0.8.0 (full-stack Rust framework with SSR and hydration)
+- **Pages**: Leptos 0.8.0, only as the server-side renderer. Nothing hydrates, so an event handler, a signal or an
+  `Effect` in a component does nothing in the browser
 - **Web Server**: Axum 0.8.0
-- **Styling**: plain CSS — source in `style/parts/*.css`, concatenated by `make css` into the generated
-  `style/main.css` bundle (no Sass); cargo-leptos minifies via lightningcss
+- **Styling**: plain CSS — source in `style/parts/*.css`, concatenated into one stylesheet (no Sass, no minifier)
 - **Logging**: `tracing` + `tracing-subscriber` emitting one JSON object per line on stdout
   (`telemetry::init()`, called first thing by both bins), filtered by `RUST_LOG` (default `info`).
   In production stdout ships to CloudWatch Logs (`/kenesparta/blog`, 7-day retention — personal-infra
   AD-11), where Logs Insights auto-parses the JSON fields. `telemetry::access_log` (outermost
   middleware) emits one INFO `"request"` event per page request — viewer IP + country/region/city,
-  method, public path, status, latency, user-agent, HTTP(S) referrer origin — skipping `/pkg/*` and favicon noise unless refused or failed (SEC-044).
+  method, public path, status, latency, user-agent, HTTP(S) referrer origin — skipping `/assets/*` and favicon noise unless refused or failed (SEC-044).
   The IP arrives as `true-client-ip` (injected, spoof-proof, by a viewer-request CloudFront Function)
   and the geo as `CloudFront-Viewer-*` headers (forwarded by a custom cache policy) — both from
   personal-infra AD-12. Only origin-verified traffic carries viewer fields in the log. Geo values are percent-decoded;
@@ -48,7 +48,7 @@ dependency for an advisory — and read it before changing any of those.
   or raw header maps
 - **Testing**: Playwright for Python (`pytest-playwright`, end-to-end tests), managed by uv — no Node toolchain
 - **Architecture**: DDD / hexagonal — a Cargo workspace with a library crate per Bounded Context (`crates/bc-*`), a
-  `shared-kernel`, our own date-time crate (`utc-time`), and a single binary (`apps/backend`) that hosts the Leptos app
+  `shared-kernel`, our own date-time crate (`utc-time`), and a single server (`apps/backend`) that holds the pages
   plus all adapters and wiring
 - **Database**: in production, **Aurora DSQL** (cluster `blog`, schema `blog`), a PostgreSQL 16 dialect with no
   passwords: `dsql.rs` mints an IAM token per connection with the function's role and connects as `blog_app`, which
@@ -73,7 +73,7 @@ dependency for an advisory — and read it before changing any of those.
 ```
 .
 ├── Cargo.toml             # [workspace] — edition 2024, rust 1.100, shared deps
-├── rust-toolchain.toml    # pins channel 1.100 + wasm32 target
+├── rust-toolchain.toml    # pins channel 1.100
 ├── clippy.toml · rustfmt.toml
 ├── crates/
 │   ├── utc-time/          # UTC date-times in place of chrono (SEC-031): clock, RFC 3339/2822, strftime formats
@@ -87,30 +87,30 @@ dependency for an advisory — and read it before changing any of those.
 ├── secrets/               # sops/age-encrypted dotenv files (committed; DATABASE_URL for local tooling only)
 ├── .sops.yaml             # sops creation rules (age recipients)
 ├── apps/
-│   └── backend/           # The Leptos app (SSR bin + hydrate lib) + all adapters
+│   └── backend/           # The server: the pages + all adapters
 │       ├── src/
-│       │   ├── main.rs · lib.rs           # server + wasm entry points
+│       │   ├── main.rs · lib.rs           # server entry point + the library both bins use
 │       │   ├── bin/ingest.rs              # ingest CLI (feature `ingest`): markdown → HTML → upsert
 │       │   ├── configuration.rs           # env config: DATABASE_URL locally, DSQL_* in production (fails fast)
 │       │   ├── composition.rs             # connect (pool, DSQL refresher) + wire (use cases); never migrates
-│       │   ├── caching.rs                 # Cache-Control for files from disk: hashed /pkg a year, public/ a day
+│       │   ├── caching.rs                 # Cache-Control for files from disk: hashed /assets a year, public/ a day
 │       │   ├── dsql.rs                    # Aurora DSQL: IAM token per connection, refresh before each request
 │       │   ├── migrations.rs              # runs the embedded migrations, lock off — ingest only
 │       │   ├── origin_gate.rs             # 403 without CloudFront's X-Origin-Verify (SEC-025)
-│       │   ├── http.rs                    # ServerState + server-fn handler
+│       │   ├── http.rs                    # ServerState + the router and its middlewares
+│       │   ├── markup.rs                  # takes Leptos' placeholders and scripts out of each page (SEC-057)
 │       │   ├── seo.rs                     # crawler endpoints: /sitemap.xml, /feed.xml, /llms.txt,
-│       │   │                              #   /blog/<slug>.md + its rewrite middleware (ssr-only)
-│       │   ├── security.rs                # response headers + per-request CSP nonce (SEC-004)
+│       │   │                              #   /blog/<slug>.md + its rewrite middleware
+│       │   ├── security.rs                # response headers + the CSP without scripts (SEC-004, SEC-057)
 │       │   ├── telemetry.rs               # JSON tracing subscriber, shared by server + ingest bins
 │       │   ├── persistence/blog_postgres.rs   # PostgresBlogRepository (implements the port)
 │       │   ├── persistence/timestamptz.rs     # sqlx codec: utc_time::DateTime ↔ timestamptz
-│       │   └── app/                       # UI: app.rs (routing/shell), components/, pages/, constants.rs, api.rs (server fns)
+│       │   └── app/                       # UI: app.rs (routing/shell), components/, pages/, constants.rs, api.rs (what the pages read)
 │       ├── migrations/       # SQLx migrations, written for DSQL (embedded; one DDL each, `-- no-transaction`)
-│       ├── style/            # parts/*.css (source) → main.css (generated by `make css`)
+│       ├── style/            # parts/*.css, concatenated by `make css` and by the Dockerfile
 │       ├── public/           # Static assets (incl. robots.txt)
 │       ├── end2end/          # Playwright tests: pytest + uv (pyproject.toml, uv.lock, tests/test_*.py)
-│       ├── Cargo.toml        # Leptos config (output-name, site-root, bin-target, …)
-│       └── ...
+│       └── Cargo.toml
 ├── Dockerfile             # Multi-stage build (builds from apps/backend, `scratch` runtime)
 ├── .github/
 │   ├── workflows/         # working-tree.yml (every PR), publish-image.yml (release), audit.yml (advisories)
@@ -125,25 +125,25 @@ dependency for an advisory — and read it before changing any of those.
 ### Local Development
 
 **Prerequisites:**
-- Rust toolchain per `rust-toolchain.toml` (1.100 + wasm32 target)
-- cargo-leptos 0.2.46, the Dockerfile's version: `cargo install cargo-leptos --version 0.2.46 --locked` (add
-  `--root <dir>` when another project needs a newer one). 0.3.x downloads the wasm-bindgen CLI unverified (SEC-014).
-  Release builds on the host also need Binaryen on the PATH, or cargo-leptos downloads `wasm-opt` unverified (SEC-040)
+- Rust toolchain per `rust-toolchain.toml` (1.100). There is no cargo-leptos: plain `cargo` builds everything
 - cargo-audit, for `make security`
 - uv (for the e2e tests); browser once per Playwright version:
   `cd apps/backend/end2end && uv run --locked playwright install chromium`
 
 **Running the development server:**
 ```bash
-make dev/up          # docker compose: app + PostgreSQL, DATABASE_URL wired
+make dev/up          # docker compose: server + PostgreSQL, DATABASE_URL wired
 ```
+Compose watches `apps/backend`, `crates` and `Cargo.lock` and restarts the container after a change, which compiles
+what changed. Reload the browser yourself: the pages have no script that could do it.
+
 Or on the host (needs the dev DB: `docker compose -f docker-compose.dev.yml up -d postgres`):
 ```bash
-make css             # once in a new clone, and after editing style/parts/
-sops exec-env secrets/dev.enc.env 'sh -c "cd apps/backend && cargo leptos watch"'
+sops exec-env secrets/dev.enc.env 'make dev/run'
 ```
-This starts the dev server with hot-reload at http://0.0.0.0:3000. The app
-requires `DATABASE_URL` (no default — it fails fast without it).
+This builds the stylesheet, compiles the server and runs it at http://localhost:3000. Run it again after a change to
+the Rust code. After a change to `style/parts/` or `public/`, `make css` and a reload are enough. The app requires
+`DATABASE_URL` (no default — it fails fast without it).
 
 **Secrets (sops + age):**
 ```bash
@@ -196,26 +196,19 @@ and the run unsets `DATABASE_URL`. The public site reads the same cluster.
 
 **Building for production:**
 ```bash
-make leptos/build    # make css, then cargo leptos build --release in apps/backend
-```
-Output: `target/release/backend` (binary) and `target/kdevsite/` (site assets)
-
-**Type-checking the workspace (fast, no cargo-leptos):**
-```bash
-cargo check -p backend --features ssr                                     # server build
-cargo check -p backend --features hydrate --target wasm32-unknown-unknown # wasm build
+docker build -t kenespartadev .   # the image that ships; see Docker below
 ```
 
-**Running end-to-end tests:**
+**Type-checking the server (fast):**
 ```bash
-make css
-cd apps/backend
-cargo leptos end-to-end          # Debug mode
-cargo leptos end-to-end --release # Release mode
+cargo check -p backend
 ```
-Both start the server (they need `DATABASE_URL`, like the dev server) and then run `end2end-cmd`
-(`uv run --locked pytest`) in `apps/backend/end2end/`. Against a server that is already up, run
-`uv run --locked pytest` there directly; `--base-url` points it elsewhere.
+
+**Running end-to-end tests:** start a server (`make dev/run`, or the production image with `make prod/run`), then
+```bash
+cd apps/backend/end2end && uv run --locked pytest   # --base-url points it elsewhere
+```
+The tests of a post page skip when the database has no published post.
 
 ### Compile Times
 
@@ -253,11 +246,9 @@ rustflags = ["-Zthreads=8"]
 The video settles on 8 threads as the speed/memory balance; stacked on #1 it measures
 ~33% off both clean builds and rebuilds, and it helps CI clean builds as much as local
 ones. `-Z` flags are nightly-only while `rust-toolchain.toml` pins 1.100 stable, so this
-needs `cargo +nightly` — and because cargo-leptos shells out to cargo, the override has
-to reach that child process (`RUSTUP_TOOLCHAIN=nightly cargo leptos watch`). Unlike #3
-this flag is target-agnostic, so it is safe for the wasm artifact.
+needs `cargo +nightly`.
 
-**3. Cranelift code generation — nightly, NOT usable here as written.** Cranelift
+**3. Cranelift code generation — nightly, not enabled.** Cranelift
 optimizes less than LLVM and emits machine code faster, which is the right trade for a
 dev build:
 
@@ -271,14 +262,9 @@ codegen-backend = true            # unstable flag gating the profile key below
 codegen-backend = "cranelift"     # dev only — release stays on LLVM
 ```
 
-The catch for this repo: cargo-leptos also builds a `wasm32-unknown-unknown` hydrate
-artifact, and cranelift's support matrix has no wasm32 target. `[profile.dev]` covers
-both the SSR bin and the hydrate lib, so setting it there breaks `cargo leptos watch`.
-Enabling it would mean scoping cranelift to the server half — point cargo-leptos's
-`bin-profile-dev` at a cranelift-enabled profile and leave `lib-profile-dev` on the
-stock `dev` profile. Two further caveats: cranelift can fail outright on code LLVM
-accepts (usually low-level CPU intrinsics — fall back to LLVM for that build), and on
-macOS it does not support unwinding, so it forces `-Cpanic=abort`.
+Two caveats: cranelift can fail outright on code LLVM accepts (usually low-level CPU
+intrinsics — fall back to LLVM for that build), and on macOS it does not support
+unwinding, so it forces `-Cpanic=abort`, which the panic layer of SEC-043 cannot work with.
 
 ### Docker
 
@@ -302,17 +288,22 @@ that are not obvious from the code.
 
 ## Architecture Notes
 
-### Leptos Application Structure
+### Pages
 
-The application uses Leptos's full-stack architecture with two compilation targets:
-- **Server (SSR)**: Compiled with `ssr` feature, runs on Axum server
-- **Client (WASM)**: Compiled with `hydrate` feature, runs in browser
+The server renders every page to finished HTML, and that is all a browser gets: no JavaScript, no WebAssembly, no
+`/api` (SECURITY.md SEC-057). Every link is a normal page load. Leptos still writes for a client that would take the
+page over: placeholder comments where a component renders nothing, and scripts after `</html>`. `markup::plain_html`
+takes both out of the finished page, and only those: the comments an author writes in a post stay. Never add
+`<HydrationScripts>`, `<AutoReload>` or `<MetaTags/>` to the shell. The first two bring scripts back, which the CSP
+refuses, and the third leaves its marker in every page. Something that needs a script needs a new decision, a CSP
+change and a SEC entry first. An awaited part of a page goes inside `<Suspense>`, or the tags it writes to the head can
+be lost when requests overlap. The tests in `http.rs` fail when a page contains a marker, a comment or a script that runs.
 
 **DDD layering (data flow):**
-UI (`app/pages`, `app/components`) → server functions (`app/api.rs`) → use cases (`bc-blog/application`) via the DI
+UI (`app/pages`, `app/components`) → plain functions (`app/api.rs`) → use cases (`bc-blog/application`) via the DI
 `Container` from Leptos context → `BlogRepository` port → `PostgresBlogRepository` adapter
 (`persistence/blog_postgres.rs`, SQLx). The Bounded Context (`crates/bc-blog`) has no runtime/HTTP/SQLx dependencies;
-those live only in `apps/backend`. `bc-blog` is compiled for both wasm and SSR so the UI can use its DTOs directly.
+those live only in `apps/backend`. The UI uses its DTOs directly.
 The write path (`upsert`, keyed by slug) exists only for the ingest CLI; the web app never writes.
 
 **Routing:**
@@ -325,14 +316,14 @@ Routes are defined in `apps/backend/src/app.rs` using leptos_router:
 - `/projects` → Projects
 - unmatched → NotFound (real HTTP 404; unknown blog slugs also 404)
 
-The blog routes use `SsrMode::Async` on purpose: the default out-of-order streaming ships a fallback plus an inert
-`<template>` swapped in by script, which is invisible to crawlers that do not execute JavaScript. Every page mounts
+The blog routes use `SsrMode::Async` on purpose: the default out-of-order streaming puts the content in an inert
+`<template>` that a script swaps in, and no script runs here. Every page mounts
 one `PageMeta` component (`app/components/page_meta.rs`) — title, description, canonical, Open Graph — so no two URLs
 share metadata. Crawler endpoints live outside the Leptos router: `/sitemap.xml`, `/feed.xml`, `/llms.txt` and the
-`/blog/<slug>.md` Markdown variants in `src/seo.rs` (Axum handlers, ssr-only), `robots.txt` in `public/`.
+`/blog/<slug>.md` Markdown variants in `src/seo.rs` (Axum handlers), `robots.txt` in `public/`.
 
 `/llms.txt` follows llmstxt.org (H1, blockquote, H2 link lists) and links posts by their `.md` URL, so an agent
-following a link gets the authored Markdown instead of hydrated HTML. That variant is served from the `content_md`
+following a link gets the authored Markdown instead of HTML. That variant is served from the `content_md`
 column (see *Blog authoring*); drafts and rows with empty `content_md` 404. Its URL needs a dynamic segment with a
 literal `.md` suffix, which matchit (axum's router) cannot express — "dynamic suffixes are not currently supported" —
 and `/blog/{slug}` is already the Leptos page route. So `seo::rewrite_markdown_suffix` rewrites `/blog/<slug>.md` to
@@ -347,29 +338,28 @@ The navigation bar (StickyNavBar) is conditionally rendered on all pages except 
 - Pages are in `apps/backend/src/app/pages/` (individual route handlers)
 
 **Styling:**
-- Edit styles in `apps/backend/style/parts/*.css` (ordered by numeric prefix), then run `make css` to concatenate
-  them into the generated `apps/backend/style/main.css` bundle that cargo-leptos serves. `main.css` is gitignored;
-  Docker builds regenerate it automatically. `make leptos/build` runs `make css` first.
-- Leptos config specifies: `style-file = "style/main.css"`
-- Compiled CSS is served at `/pkg/kenespartadev.css`
+- Edit styles in `apps/backend/style/parts/*.css` (ordered by numeric prefix). `make css` concatenates them into
+  `target/kdevsite/assets/kenespartadev.css`, which a local server reads on every request; `make dev/run` runs it first
+- The Dockerfile concatenates the same files and puts a hash of the result in the name:
+  `/assets/kenespartadev.<hash>.css`. Comments in the parts are published with the rules
 
 ### Docker Deployment
 
 Multi-stage Dockerfile (build context = workspace root):
-1. **Builder stage**: Uses `rust:1.100-alpine3.24` and the toolchain inside it, installs cargo-leptos and `wasm-opt`
-   from pinned hashes (SEC-040), `COPY . .`, checks `Cargo.lock` (SEC-046), builds the CSS bundle, runs
-   `cargo leptos build --release --precompress` with `LEPTOS_HASH_FILES=true`: the bundle is named after its contents
-   (`pkg/kenespartadev.<hash>.{css,js,wasm}`, the hashes in `hash.txt`) and every file gets a `.br`/`.gz` beside it
+1. **Builder stage**: Uses `rust:1.100-alpine3.24` and the toolchain inside it, and downloads no other tool.
+   `COPY . .`, `cargo build --locked --release` (SEC-046), then the static files: `public/` and the stylesheet, named
+   after its contents (`assets/kenespartadev.<hash>.css`, the hash in `hash.txt`)
 2. **Runtime stage**: `scratch` plus Alpine's `musl`, `libgcc`, `ca-certificates-bundle` and their apk database (the
    binary links musl dynamically, so ECR's scan sees the C library that runs; no OpenSSL, no shell), copies the
    `backend` binary, `hash.txt` **beside it** (leptos reads it from the executable's directory) and `kdevsite/`, adds
-   the Lambda Web Adapter from its own stage (SEC-050), sets `LEPTOS_HASH_FILES=true`, runs as non-root (UID 65532). `caching.rs` then gives `/pkg/*` a year and `immutable`, which is also what lets personal-infra's edge
-   cache it (its §5.16); `public/` gets a day, rendered pages nothing. Under `cargo leptos watch` the names are not
-   hashed and `/pkg/*` is `no-cache`, so the two can never disagree
+   the Lambda Web Adapter from its own stage (SEC-050), sets `LEPTOS_HASH_FILES=true`, runs as non-root (UID 65532).
+   `caching.rs` then gives `/assets/*` a year and `immutable`, which is also what lets personal-infra's edge cache it
+   (its §5.16); `public/` gets a day, rendered pages nothing. Under `make dev/run` the name is not hashed and
+   `/assets/*` is `no-cache`, so the two can never disagree
 
 Environment variables for production:
 - `LEPTOS_OUTPUT_NAME=kenespartadev`, `LEPTOS_SITE_ADDR="0.0.0.0:3000"`, `LEPTOS_SITE_ROOT=/app/kdevsite`,
-  `LEPTOS_SITE_PKG_DIR=pkg`, `RUST_LOG` — baked into the image / set per project in personal-infra's `projects.yml`
+  `LEPTOS_SITE_PKG_DIR=assets`, `RUST_LOG` — baked into the image / set per project in personal-infra's `projects.yml`
 - `DSQL_ENDPOINT`, `DSQL_USER` (`blog_app`), `DSQL_SCHEMA` (`blog`) and `ORIGIN_SECRET` — set on the function by
   personal-infra's Terraform. None is baked into the image; the only secret, `ORIGIN_SECRET`, never comes from this
   repo's `secrets/`
@@ -378,9 +368,9 @@ Environment variables for production:
 
 Build args (compile time, not runtime env):
 - `APP_VERSION` / `APP_BUILD` — the release tag and commit SHA, passed by `publish-image.yml` and read by
-  `option_env!` in `app/constants.rs` for the home-page footer (`v0.5.3 · build 17b2c7e`). Compiled into the
-  server binary and the wasm bundle alike, so hydration matches. `.git/` is not in the build context, so there is
-  no other way to learn them; local and dev builds leave them unset and render `dev` (SECURITY.md SEC-017)
+  `option_env!` in `app/constants.rs` for the home-page footer (`v0.5.3 · build 17b2c7e`). `.git/` is not in the
+  build context, so there is no other way to learn them; local and dev builds leave them unset and render `dev`
+  (SECURITY.md SEC-017). Keep the stamp: `scripts/deploy_lambda.sh` rolls back a release whose home page lacks it
 
 ### Production Topology (personal-infra)
 
@@ -406,8 +396,8 @@ python3 .github/working-tree/guard.py check    # what CI runs: make check + make
 ```
 
 Branches are `type/kebab-case`. The pull request title and every commit are `type(scope): summary`, with the types
-in `.github/BRANCH_TEMPLATE.md`. The parts of `make check` are independent (`make check/lint`, `make check/test`,
-`make check/wasm`), and each can run alone with its own `CARGO_TARGET_DIR`. `make security` needs `cargo-audit`.
+in `.github/BRANCH_TEMPLATE.md`. The parts of `make check` are independent (`make check/lint`, `make check/test`),
+and each can run alone with its own `CARGO_TARGET_DIR`. `make security` needs `cargo-audit`.
 
 ### CI/CD Pipeline
 
@@ -457,35 +447,20 @@ Actions caches are keyed per git ref, and this workflow only triggers on tags, s
 Removing it takes the build to ~5m with nothing lost.
 
 Fixing only the backend would not buy much either. `type=registry` cache is not ref-scoped, so it would at least
-persist across tags, but `COPY . .` in the Dockerfile sits above `RUN cargo leptos build`: every commit invalidates
-the compile layer, and the only restorable layers left are `rustup target add` and the cargo-leptos install, ~7s
-combined. A cache is worth reinstating only alongside a cacheable dependency layer (`cargo-chef`) that keys the
-~500 third-party crates on `Cargo.lock` — which has to cook twice here, once for the native `release` build and once
-for `wasm32-unknown-unknown` / `wasm-release`.
+persist across tags, but `COPY . .` in the Dockerfile sits above `RUN cargo build`: every commit invalidates the
+compile layer, and the only restorable layer left is the `apk add`. A cache is worth reinstating only alongside a
+cacheable dependency layer (`cargo-chef`) that keys the third-party crates on `Cargo.lock`.
 
-**Where the time goes** (v0.4.1, 8m29s total, before the cache removal):
-- `cargo leptos build --release` — 286s: 212s the native SSR `release` build, 73s the wasm hydrate artifact
-- exporting to GitHub Actions Cache — 205s (now removed)
-- `rustup target add wasm32`, the cargo-leptos install and the registry push (GHCR, at the time) — ~13s combined
+**Where the time went** (v0.4.1, 8m29s total): the native `release` build took 212s, which is the part that is left.
+The wasm build (73s) and the cache export (205s) are gone.
 
 The `debug = "line-tables-only"` win under *Compile Times* does not apply to CI, which builds `--release` with debug
-info already off. Of those three optimizations only `-Zthreads` would bite into the 212s native build, at the cost
+info already off. Of those three optimizations only `-Zthreads` would bite into the native build, at the cost
 of putting nightly in the release image.
 
 **Cost:** the function and the DSQL cluster sit inside their free tiers at this traffic (personal-infra §14 rev 2.32
 measured ~2,000 DPU a month against 100,000 free); CloudFront and ECR storage (the lifecycle keeps `latest` plus the
 newest 30 images) are pay-per-use.
-
-## Cargo.toml Configuration
-
-Leptos package metadata lives in `apps/backend/Cargo.toml`:
-- `output-name = "kenespartadev"`
-- `site-root = "target/kdevsite"`
-- `site-addr = "0.0.0.0:3000"`
-- `reload-port = 3001` (for hot-reload)
-- `end2end-cmd = "uv run --locked pytest"`
-- `end2end-dir = "apps/backend/end2end"` — relative to the **workspace root**: cargo-leptos chdirs there
-  before spawning `end2end-cmd`, so a package-relative `end2end` points nowhere
 
 ## Testing
 

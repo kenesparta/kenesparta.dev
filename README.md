@@ -1,14 +1,14 @@
 # kenesparta.dev
 
-Personal portfolio website built with Leptos (Rust full-stack web framework). It runs as an AWS Lambda function
-behind CloudFront. `CLAUDE.md` has the full architecture notes, and `SECURITY.md` records every security decision.
+Personal portfolio website: plain HTML pages, rendered on the server with Rust. A browser gets no JavaScript and no
+WebAssembly. It runs as an AWS Lambda function behind CloudFront. `CLAUDE.md` has the full architecture notes, and `SECURITY.md` records every security decision.
 
 ## Tech Stack
 
-- **Frontend/Backend**: [Leptos 0.8.0](https://leptos.dev/) - Full-stack Rust framework with SSR and hydration
+- **Pages**: [Leptos 0.8.0](https://leptos.dev/), used only to render HTML on the server
 - **Web Server**: [Axum 0.8.0](https://github.com/tokio-rs/axum) - Rust web framework
 - **Compression**: tower-http with Brotli and Gzip support
-- **Styling**: plain CSS — `style/parts/*.css` concatenated into `style/main.css` by `make css` (no Sass), minified by cargo-leptos via lightningcss
+- **Styling**: plain CSS — `style/parts/*.css` concatenated into one stylesheet (no Sass)
 - **Testing**: Playwright (Python, pytest-playwright via uv) for end-to-end tests
 - **Database**: Aurora DSQL in production, PostgreSQL locally, through SQLx. Posts are Markdown files in `content/posts/`
 - **Secrets**: [sops](https://github.com/getsops/sops) + [age](https://github.com/FiloSottile/age), encrypted dotenv files under `secrets/` for local tooling
@@ -26,7 +26,7 @@ CloudFront (HTTPS, ACM certificate, adds the origin secret)
    ↓
 Lambda function URL  ←  image from the private ECR repository `kenespartadev`
    ↓
-Lambda Web Adapter → Leptos app (Axum)  →  Aurora DSQL (IAM tokens, read only)
+Lambda Web Adapter → the server (Axum)  →  Aurora DSQL (IAM tokens, read only)
 ```
 
 The function URL is public. The server answers 403 to a request that did not come through CloudFront.
@@ -35,11 +35,7 @@ The function URL is public. The server answers 403 to a request that did not com
 
 ### Required Tools
 
-- **Rust**: rustup reads the version, the wasm target and the components from `rust-toolchain.toml`
-- **cargo-leptos 0.2.46**: `cargo install cargo-leptos --version 0.2.46 --locked`. It has to match the Dockerfile. Newer
-  versions download the wasm-bindgen CLI without checking it. `make dev/up` needs no local install
-- **Binaryen** (release builds on the host only): `brew install binaryen`. Without it cargo-leptos downloads `wasm-opt`
-  and does not check it
+- **Rust**: rustup reads the version and the components from `rust-toolchain.toml`. `make dev/up` needs only Docker
 - **cargo-audit** (for `make security`): `cargo install cargo-audit --locked`
 - **sops + age** (secrets): `brew install sops age`
 
@@ -57,7 +53,7 @@ AWS SSO session, Terraform and `jq`.
 
 ### Local Development
 
-The easy path (app + PostgreSQL, hot-reload):
+The easy path (server + PostgreSQL). It compiles and restarts the server after every change. Then reload the page:
 
 ```bash
 make dev/up
@@ -66,39 +62,25 @@ make dev/up
 Or on the host (needs the dev database running: `docker compose -f docker-compose.dev.yml up -d postgres`):
 
 ```bash
-make css   # once in a new clone, and after editing style/parts/
-sops exec-env secrets/dev.enc.env 'sh -c "cd apps/backend && cargo leptos watch"'
+sops exec-env secrets/dev.enc.env 'make dev/run'
 ```
 
-This starts the development server with hot-reload at http://localhost:3000.
+This builds the stylesheet and runs the server at http://localhost:3000. Run it again after a change to the Rust code.
+After a change to `style/parts/`, run `make css` and reload the page.
 The app requires `DATABASE_URL` and fails fast without it — `make dev/up` sets
 it, and `sops exec-env` injects it from the encrypted dev secrets.
 
 ### Building for Production
 
-```bash
-make leptos/build   # the CSS bundle, then cargo leptos build --release
-```
-
-Output:
-- Binary: `target/release/backend`
-- Site assets: `target/kdevsite/`
+The Docker image is what ships. See [Docker](#docker).
 
 ### Running Tests
 
 ```bash
-make css
-cd apps/backend
-
-# Debug mode
-cargo leptos end-to-end
-
-# Release mode
-cargo leptos end-to-end --release
+make check   # lockfile, format, Clippy and the Rust tests
 ```
 
-`cargo leptos end-to-end` starts the server and runs `uv run --locked pytest` in `end2end/`
-(it needs `DATABASE_URL`, like the dev server). Against a server that is already running:
+The end-to-end tests need a running server, from `make dev/run` or `make dev/up`:
 
 ```bash
 cd apps/backend/end2end
@@ -202,7 +184,7 @@ docker run -p 127.0.0.1:3000:3000 -e DATABASE_URL=postgres://… kenespartadev
 The server stops at startup without a database. `127.0.0.1` keeps the port off the local network.
 
 The multi-stage Dockerfile:
-1. **Builder**: Uses `rust:1.100` on Alpine, installs cargo-leptos and `wasm-opt` from pinned hashes, builds the release binary against musl
+1. **Builder**: Uses `rust:1.100` on Alpine, builds the release binary against musl and puts a content hash in the stylesheet's name
 2. **Runtime**: `scratch` with musl, libgcc and the CA bundle (no shell, no OpenSSL), runs as non-root user
 
 ## Infrastructure
@@ -222,11 +204,11 @@ deploys it, and holds no Terraform.
 │   ├── shared-kernel/      # Cross-cutting types (DomainError, Datetime, PostUuid)
 │   └── bc-blog/            # Blog Bounded Context (domain + application, no runtime/IO)
 ├── apps/
-│   └── backend/           # Leptos app (SSR + hydrate) + all adapters
+│   └── backend/           # The server: the pages + all adapters
 │       ├── src/           # main.rs, lib.rs, app/ (UI), persistence/, composition.rs, http.rs
 │       ├── src/bin/       # ingest.rs (markdown → Postgres CLI, feature `ingest`)
 │       ├── migrations/    # SQLx migrations (embedded in the binary)
-│       ├── style/         # parts/*.css (source) → main.css (via make css)
+│       ├── style/         # parts/*.css, concatenated into one stylesheet
 │       ├── public/        # Static assets
 │       └── end2end/       # Playwright tests (Python, pytest + uv)
 ├── secrets/               # sops/age-encrypted dotenv files (safe to commit)
@@ -239,8 +221,8 @@ deploys it, and holds no Terraform.
 
 ## CI/CD Pipeline
 
-**Every pull request and every push to `main`** runs `working-tree.yml`: the lockfile check, format, Clippy, the tests, the
-wasm build, the publishing safeguards and `cargo audit`. Run the same locally with
+**Every pull request and every push to `main`** runs `working-tree.yml`: the lockfile check, format, Clippy, the tests,
+the publishing safeguards and `cargo audit`. Run the same locally with
 `python3 .github/working-tree/guard.py check`. Branches are `type/kebab-case`, and titles and commits are
 `type(scope): summary`.
 
@@ -295,7 +277,7 @@ Application-level compression via tower-http:
 - **Automatic**: Detects client capabilities
 
 Compression applies to:
-- HTML, CSS, JavaScript
+- HTML and CSS
 - JSON, XML responses
 - Text files, SVG images
 
@@ -303,18 +285,12 @@ Compression applies to:
 
 ### Leptos Configuration
 
-From `Cargo.toml`:
-- Output name: `kenespartadev`
-- Site root: `target/kdevsite`
-- Site address: `0.0.0.0:3000`
-- Reload port: 3001 (hot-reload)
-- Style file: `style/main.css`
+The `LEPTOS_*` variables name the stylesheet and say where the static files are. The Dockerfile sets them in the image,
+and `make dev/run` sets them locally.
 
 ### Feature Flags
 
-- `ssr`: Server-side rendering (Axum, tokio, leptos_axum, tower-http, SQLx)
-- `hydrate`: Client-side hydration (WASM, wasm-bindgen)
-- `ingest`: the `ingest` bin (`ssr` + pulldown-cmark + toml); excluded from the server build via `required-features`
+- `ingest`: the `ingest` bin (pulldown-cmark + toml); excluded from the server build via `required-features`
 
 ## License
 
