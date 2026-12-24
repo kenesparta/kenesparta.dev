@@ -1,7 +1,6 @@
 # End-to-end suite: pytest-playwright, managed by uv (SECURITY.md SEC-018).
-# `cargo leptos end-to-end` builds and starts the server, then runs
-# `end2end-cmd` from ../Cargo.toml in this directory. Against a server that is
-# already up: `uv run --locked pytest`. Browsers once per Playwright version:
+# Start the server first (`make dev/run`, or the production image), then run
+# `uv run --locked pytest` here. Browsers once per Playwright version:
 # `uv run --locked playwright install chromium`.
 [project]
 name = "end2end"

@@ -648,7 +648,6 @@ dependencies = [
  "aws-sdk-dsql",
  "axum",
  "bc-blog",
- "console_error_panic_hook",
  "leptos",
  "leptos_axum",
  "leptos_meta",
@@ -668,7 +667,6 @@ dependencies = [
  "url",
  "utc-time",
  "uuid",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -875,16 +873,6 @@ dependencies = [
  "serde_core",
  "toml",
  "winnow",
-]
-
-[[package]]
-name = "console_error_panic_hook"
-version = "0.1.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a06aeb73f470f66dcdbf7223caeebb85984942f22f1adb2a088cf9668146bbbc"
-dependencies = [
- "cfg-if",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -1409,11 +1397,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
 dependencies = [
  "cfg-if",
- "js-sys",
  "libc",
  "r-efi 5.3.0",
  "wasip2",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -3938,7 +3924,6 @@ checksum = "daf8dba3b7eb870caf1ddeed7bc9d2a049f3cfdfae7cb521b087cc33ae4c49da"
 name = "utc-time"
 version = "0.1.0"
 dependencies = [
- "js-sys",
  "thiserror 2.0.21",
 ]
 

@@ -2,7 +2,7 @@
 
 See src/seo.rs `redirect_trailing_slash` and src/app/api.rs `container`. A
 data route reached with a trailing slash (`/blog/`) used to fall through to the
-context-less error handler, where the async resource called
+context-less error handler, where the page's data loading called
 `expect_context::<Container>()` and panicked the worker task — dropping the
 connection. It must now normalize to the canonical, slash-free URL with a
 permanent, method-preserving 308.

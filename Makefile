@@ -1,7 +1,9 @@
-.PHONY: dev/up dev/down dev/build dev/restart dev/logs dev/shell dev/clean css leptos/build \
+.PHONY: dev/up dev/down dev/build dev/restart dev/logs dev/shell dev/clean dev/run css \
         secrets secrets-prod secrets-view secrets-rotate blog/build blog/ingest blog/publish cdn/upload
 
-STYLE_DIR := apps/backend/style
+# What the local server reads from disk. The Dockerfile makes the same tree, with
+# a hash in the stylesheet's name.
+SITE := target/kdevsite
 
 # Secrets: sops + age. ENV selects the file (dev|prod).
 ENV ?= dev
@@ -11,8 +13,8 @@ SECRETS := secrets/$(ENV).enc.env
 export SOPS_AGE_KEY_FILE ?= $(HOME)/.config/sops/age/keys.txt
 
 # Development commands
-dev/up: ## Start development environment with hot-reload
-	docker compose -f docker-compose.dev.yml up
+dev/up: ## Start PostgreSQL and the server, and rebuild on every change
+	docker compose -f docker-compose.dev.yml up --watch
 
 dev/down: ## Stop development environment
 	docker compose -f docker-compose.dev.yml down
@@ -29,19 +31,22 @@ dev/shell: ## Open shell in development container
 dev/clean: ## Remove development volumes and containers
 	docker compose -f docker-compose.dev.yml down -v
 
+# The server itself, on the host or in the container of dev/up. It needs
+# DATABASE_URL. Run it again after a change to the Rust code; dev/up does that.
+dev/run: css ## Compile and run the server on http://localhost:3000
+	LEPTOS_OUTPUT_NAME=kenespartadev LEPTOS_SITE_ROOT=$(SITE) LEPTOS_SITE_PKG_DIR=assets \
+	  cargo run --locked -p backend --bin backend
+
 prod/run:
 	docker compose up -d
 
-# Styles: concatenate style/parts/*.css (the source) into the single main.css
-# bundle cargo-leptos serves. main.css is GENERATED — edit files in parts/.
-# Run this after editing a part; cargo-leptos watches main.css, not the parts.
-css: ## Rebuild the CSS bundle from style/parts/*.css
-	@printf '/* GENERATED from style/parts/ by "make css" - do not edit; edit the parts. */\n\n' > $(STYLE_DIR)/main.css
-	@cat $(STYLE_DIR)/parts/*.css >> $(STYLE_DIR)/main.css
-	@echo "Rebuilt $(STYLE_DIR)/main.css from parts/"
-
-leptos/build: css
-	cd apps/backend && cargo leptos build --release
+# One stylesheet from style/parts/*.css, in the order of their names, and
+# public/ beside it. A running server reads them from disk, so after an edit
+# this and a reload are enough.
+css: ## Rebuild the local stylesheet and copy public/
+	@mkdir -p $(SITE)/assets
+	@cat apps/backend/style/parts/*.css > $(SITE)/assets/kenespartadev.css
+	@cp -R apps/backend/public/. $(SITE)/
 
 ## secrets:       edita los secretos de dev con el editor ($$EDITOR), re-cifra al guardar
 secrets:
@@ -113,10 +118,10 @@ blog/publish: blog/build
 	AWS_PROFILE='$(PUBLISH_PROFILE)' DSQL_ENDPOINT="$$endpoint" DSQL_USER=blog_owner DSQL_SCHEMA=blog \
 	  env -u DATABASE_URL "$(INGEST_BIN)" content/posts $(ingest_prune)
 
-.PHONY: check check/lock check/format check/lint check/test check/wasm check/release security security/lint
+.PHONY: check check/lock check/format check/lint check/test check/release security security/lint
 # What CI runs through .github/working-tree/ (SEC-039). The parts do not depend
 # on each other, so each can run alone with its own CARGO_TARGET_DIR.
-check: check/lock check/format check/release check/lint check/test check/wasm ## Run every code check
+check: check/lock check/format check/release check/lint check/test ## Run every code check
 
 check/lock: ## Fail when Cargo.lock does not match the manifests
 	cargo metadata --locked --format-version 1 > /dev/null
@@ -130,9 +135,6 @@ check/lint:
 # The shell profile exports a DATABASE_URL, and no test may use it.
 check/test:
 	env -u DATABASE_URL -u DSQL_ENDPOINT cargo test --locked --workspace --features backend/ingest
-
-check/wasm:
-	cargo check --locked -p backend --features hydrate --target wasm32-unknown-unknown
 
 check/release: ## Run the release scripts against stand-ins for AWS, GitHub and the site
 	python3 scripts/release_test.py

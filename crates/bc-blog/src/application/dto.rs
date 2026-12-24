@@ -1,7 +1,7 @@
-//! Wire DTOs of the blog BC.
+//! DTOs of the blog BC.
 //!
-//! These are the projections that cross the wire between the Leptos server
-//! functions and the browser. Plain data, no logic.
+//! These are the projections that the use cases hand to the pages and the
+//! crawler endpoints. Plain data, no logic.
 
 use serde::{Deserialize, Serialize};
 
@@ -42,9 +42,8 @@ impl From<BlogPost> for BlogPostDTO {
 
 /// Markdown projection: what `/blog/<slug>.md` serves.
 ///
-/// Deliberately separate from [`BlogPostDTO`] — that one crosses the wire to
-/// the browser on every post view and has no use for the raw source, so the
-/// Markdown must not ride along and double the payload.
+/// Deliberately separate from [`BlogPostDTO`] — a page has no use for the raw
+/// source, so it does not carry it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PostMarkdownDTO {
     pub title: String,

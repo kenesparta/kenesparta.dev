@@ -34,11 +34,6 @@ updates:
         patterns: ["*"]
         update-types: ["minor", "patch"]
     open-pull-requests-limit: 5
-    # wasm-bindgen is pinned "=0.2.104" to the CLI bundled with cargo-leptos
-    # 0.2.46 (apps/backend/Cargo.toml); bumping one without the other breaks
-    # the hydrate build, so it is done by hand.
-    ignore:
-      - dependency-name: wasm-bindgen
 
   - package-ecosystem: uv
     directory: /apps/backend/end2end

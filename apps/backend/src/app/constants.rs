@@ -18,9 +18,8 @@ pub const EMAIL: &str = "kenesparta@pm.me";
 
 // Release stamp shown in the home-page footer. publish-image.yml passes the
 // tag and commit as Docker build args (the build context excludes .git/, so
-// the build cannot ask git) and option_env! reads them at compile time — into
-// the server binary and the wasm bundle alike, so the hydrated footer matches
-// the SSR one. Local builds have neither and show "dev".
+// the build cannot ask git) and option_env! reads them at compile time. Local
+// builds have neither and show "dev".
 pub const APP_VERSION: &str = match option_env!("APP_VERSION") {
     Some(version) if !version.is_empty() => version,
     _ => "dev",

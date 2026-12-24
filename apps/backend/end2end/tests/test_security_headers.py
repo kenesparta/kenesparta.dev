@@ -1,43 +1,56 @@
-"""SECURITY.md SEC-004.
+"""SECURITY.md SEC-004 and SEC-057.
 
-Every response carries the security headers; rendered pages carry a
-Content-Security-Policy bound to the request's nonce. The policy is enforced,
-so the browser half matters most: hydration (an inline module script + wasm),
-client-side routing and server-function fetches must all work under it. A
-policy that breaks any of those fails here, not in production.
+Every response carries the security headers. The pages are plain HTML with no
+script, and their Content-Security-Policy refuses every script. The policy is
+enforced, so the browser half matters most: each page must load its stylesheet,
+fonts and images under it, and the links must work. A policy that breaks any of
+those fails here, not in production.
 """
 
+import json
 import re
 
 import pytest
 from playwright.sync_api import APIRequestContext, ConsoleMessage, Page, Request, expect
 
-POLICY = re.compile(r"script-src 'self' 'nonce-[A-Za-z0-9_-]{16,}' 'wasm-unsafe-eval'")
+PAGE_POLICY = (
+    "default-src 'none'; style-src 'self'; img-src 'self' https://cdn.kenesparta.dev; "
+    "font-src https://cdn.kenesparta.dev; base-uri 'none'; form-action 'none'; "
+    "frame-ancestors 'none'"
+)
 FALLBACK_POLICY = "default-src 'none'; frame-ancestors 'none'"
 
-# cargo-leptos adds a content hash to production bundle names.
-BUNDLE_PATH = r"/pkg/kenespartadev(?:\.[A-Za-z0-9_-]+)?"
-JS_BUNDLE = re.compile(rf"{BUNDLE_PATH}\.js$")
-WASM_BUNDLE = re.compile(rf"{BUNDLE_PATH}\.wasm$")
+# /no-such-page is the rendered 404.
+PAGES = ["/", "/about", "/experience", "/projects", "/blog", "/no-such-page"]
+
+# The image adds a content hash to the name; `make dev/run` does not.
+STYLESHEET = re.compile(r'<link rel="stylesheet" href="(/assets/kenespartadev(\.[0-9a-f]+)?\.css)">')
 
 # Only genuine policy violations and uncaught exceptions. A bare console-error
 # filter would also catch e.g. Chromium logging the 404 status of a not-found
 # page's own document.
 CSP_WORDING = re.compile(
-    r"content security policy|refused to (load|execute|apply|connect|frame)", re.IGNORECASE
+    r"content security policy|content-security-policy|refused to (load|execute|apply|connect|frame)",
+    re.IGNORECASE,
 )
 
 
 def watch(page: Page) -> list[str]:
-    violations: list[str] = []
+    """Policy violations, page errors and requests that only a script makes."""
+    problems: list[str] = []
 
     def on_console(msg: ConsoleMessage) -> None:
         if CSP_WORDING.search(msg.text):
-            violations.append(msg.text)
+            problems.append(msg.text)
+
+    def on_request(request: Request) -> None:
+        if request.resource_type in {"script", "fetch", "xhr", "websocket"}:
+            problems.append(f"{request.resource_type}: {request.url}")
 
     page.on("console", on_console)
-    page.on("pageerror", lambda err: violations.append(f"pageerror: {err}"))
-    return violations
+    page.on("pageerror", lambda err: problems.append(f"pageerror: {err}"))
+    page.on("request", on_request)
+    return problems
 
 
 def first_post_path(api: APIRequestContext) -> str | None:
@@ -50,12 +63,18 @@ def first_post_path(api: APIRequestContext) -> str | None:
     return match[1] if match else None
 
 
-def test_a_rendered_page_carries_the_nonce_bound_policy(api: APIRequestContext) -> None:
-    h = api.get("/").headers
-    csp = h["content-security-policy"]
-    assert POLICY.search(csp), csp
-    assert "frame-ancestors 'none'" in csp
-    assert "unsafe-inline" not in csp
+def assert_loads_cleanly(page: Page, path: str) -> None:
+    problems = watch(page)
+    page.goto(path, wait_until="networkidle")
+    # An unstyled page would have the browser's own margin.
+    expect(page.locator("body")).to_have_css("margin", "0px")
+    assert problems == [], "\n".join(problems)
+
+
+@pytest.mark.parametrize("path", PAGES)
+def test_a_page_carries_the_policy_and_the_headers(api: APIRequestContext, path: str) -> None:
+    h = api.get(path).headers
+    assert h["content-security-policy"] == PAGE_POLICY
     assert h["x-content-type-options"] == "nosniff"
     assert h["x-frame-options"] == "DENY"
     assert h["referrer-policy"] == "strict-origin-when-cross-origin"
@@ -63,18 +82,8 @@ def test_a_rendered_page_carries_the_nonce_bound_policy(api: APIRequestContext) 
     assert h["cross-origin-opener-policy"] == "same-origin"
 
 
-def test_the_nonce_is_fresh_per_request(api: APIRequestContext) -> None:
-    def nonce() -> str | None:
-        match = re.search(r"'nonce-([^']+)'", api.get("/").headers["content-security-policy"])
-        return match[1] if match else None
-
-    a, b = nonce(), nonce()
-    assert a
-    assert a != b
-
-
-def test_non_page_responses_get_the_no_script_fallback_policy(api: APIRequestContext) -> None:
-    for path in ["/sitemap.xml", "/feed.xml", "/llms.txt"]:
+def test_non_page_responses_get_the_fallback_policy(api: APIRequestContext) -> None:
+    for path in ["/sitemap.xml", "/feed.xml", "/llms.txt", "/robots.txt"]:
         h = api.get(path).headers
         assert h["content-security-policy"] == FALLBACK_POLICY, path
         assert h["x-content-type-options"] == "nosniff", path
@@ -82,57 +91,75 @@ def test_non_page_responses_get_the_no_script_fallback_policy(api: APIRequestCon
     assert redirect.headers["content-security-policy"] == FALLBACK_POLICY
 
 
-@pytest.mark.parametrize("path", ["/", "/blog"])
-def test_hydrates_under_the_enforced_policy(page: Page, path: str) -> None:
-    violations = watch(page)
-    with page.expect_response(JS_BUNDLE) as js, page.expect_response(WASM_BUNDLE) as wasm:
-        page.goto(path)
-    # The nonce'd inline script ran (it is what imports the module) and the
-    # wasm it fetches was allowed through connect-src.
-    assert js.value.status == 200
-    assert wasm.value.status == 200
-    page.wait_for_load_state("networkidle")
-    assert violations == [], "\n".join(violations)
+@pytest.mark.parametrize("path", PAGES)
+def test_a_page_is_plain_html(api: APIRequestContext, path: str) -> None:
+    html = api.get(path).text()
+    assert html.startswith("<!DOCTYPE html>")
+    assert html.endswith("</html>")
+    for marker in ["<!--", "<!>", 'id="leptos"', "/pkg/", "nonce", "modulepreload", "__RESOLVED"]:
+        assert marker not in html, marker
+    # The only scripts are data: JSON-LD for search engines.
+    scripts = re.findall(r"<script([^>]*)>(.*?)</script>", html, re.DOTALL)
+    for attributes, data in scripts:
+        assert attributes == ' type="application/ld+json"'
+        assert json.loads(data)["@context"] == "https://schema.org"
+    assert len(scripts) == (1 if path in {"/", "/about"} else 0)
 
 
-def test_a_post_page_hydrates_under_the_enforced_policy(page: Page, api: APIRequestContext) -> None:
+def test_the_stylesheet_is_kept_for_a_year_only_under_a_hashed_name(api: APIRequestContext) -> None:
+    match = STYLESHEET.search(api.get("/").text())
+    assert match
+    css = api.get(match[1])
+    assert css.status == 200
+    assert css.headers["content-type"] == "text/css"
+    expected = "public, max-age=31536000, immutable" if match[2] else "no-cache"
+    assert css.headers["cache-control"] == expected
+
+
+@pytest.mark.parametrize("path", PAGES)
+def test_a_page_loads_under_the_enforced_policy(page: Page, path: str) -> None:
+    assert_loads_cleanly(page, path)
+
+
+def test_a_post_loads_under_the_enforced_policy(page: Page, api: APIRequestContext) -> None:
     path = first_post_path(api)
     if path is None:
         pytest.skip("no published posts in this database")
-    violations = watch(page)
-    with page.expect_response(WASM_BUNDLE) as wasm:
-        page.goto(path)
-    assert wasm.value.status == 200
-    page.wait_for_load_state("networkidle")
+    assert_loads_cleanly(page, path)
     expect(page.locator("h1.post-title")).to_be_visible()
-    assert violations == [], "\n".join(violations)
+    # The post's own tags, which are written after the query.
+    expect(page.locator('link[rel="canonical"]')).to_have_attribute("href", f"https://kenesparta.dev{path}")
+    expect(page.locator('meta[property="og:type"]')).to_have_attribute("content", "article")
 
 
-def test_client_side_routing_and_server_function_fetches_work_under_the_policy(
-    page: Page, api: APIRequestContext, base_url: str
-) -> None:
+def test_the_policy_refuses_an_injected_script(page: Page) -> None:
+    page.goto("/")
+    ran = page.evaluate(
+        """() => {
+            const script = document.createElement("script");
+            script.textContent = "window.injected = true";
+            document.head.append(script);
+            return window.injected === true;
+        }"""
+    )
+    assert not ran
+
+
+def test_links_load_the_next_page(page: Page, api: APIRequestContext, base_url: str) -> None:
+    problems = watch(page)
+    page.goto("/")
+    page.get_by_role("link", name="About").click()
+    expect(page).to_have_url(f"{base_url}/about")
+    expect(page.locator(".nav-links__element--active")).to_have_text("About")
+    page.get_by_role("link", name="Blog").click()
+    expect(page).to_have_url(f"{base_url}/blog")
+
     path = first_post_path(api)
-    if path is None:
-        pytest.skip("no published posts in this database")
-    violations = watch(page)
-    # The waiter is armed on entering the block, before goto fires the request.
-    with page.expect_response(WASM_BUNDLE):
-        page.goto("/blog")
-    page.wait_for_load_state("networkidle")
-
-    # A hydrated <A> navigates in place: the post's data arrives through a
-    # server-function fetch (connect-src 'self'), not a document load.
-    documents: list[str] = []
-
-    def on_request(r: Request) -> None:
-        if r.resource_type == "document":
-            documents.append(r.url)
-
-    page.on("request", on_request)
-    with page.expect_response(lambda r: "/api/" in r.url) as server_fn:
+    if path is not None:
         page.locator(f'a.post-link[href="{path}"]').click()
-    assert server_fn.value.status == 200
-    expect(page).to_have_url(f"{base_url}{path}")
-    expect(page.locator("h1.post-title")).to_be_visible()
-    assert documents == []
-    assert violations == [], "\n".join(violations)
+        expect(page).to_have_url(f"{base_url}{path}")
+        expect(page.locator("h1.post-title")).to_be_visible()
+        page.get_by_role("link", name="Back to Blog").click()
+        expect(page).to_have_url(f"{base_url}/blog")
+    page.go_back()
+    assert problems == [], "\n".join(problems)

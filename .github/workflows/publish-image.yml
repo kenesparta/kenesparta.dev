@@ -76,7 +76,7 @@ jobs:
       # ref (personal-infra would have to change first).
       id-token: write
     runs-on: ubuntu-latest
-    # The Rust + Leptos build (SSR + wasm) is slow on the standard runner.
+    # The release build is slow on the standard runner.
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -144,8 +144,7 @@ jobs:
           # 3.2GB for 0 cache hits — the log showed 525 `Compiling` lines either
           # way. Reinstating a cache is only worth it alongside a cacheable
           # dependency layer (cargo-chef): today `COPY . .` sits above the cargo
-          # build, so the only restorable layers are the rustup target and
-          # cargo-leptos installs, ~7s combined.
+          # build, so the only restorable layer is the `apk add` of the builder.
           # OCI provenance metadata: the repository this image was built from.
           labels: |
             org.opencontainers.image.source=${{ github.event.repository.html_url }}

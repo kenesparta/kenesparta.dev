@@ -168,8 +168,7 @@
     font-size: 0.95em;
 }
 
-/* Async states */
-.loading,
+/* Messages in place of a post or the list */
 .error,
 .no-posts,
 .not-found {

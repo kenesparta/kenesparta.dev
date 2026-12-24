@@ -8,7 +8,7 @@ services:
       - POSTGRES_PASSWORD=blog
       - POSTGRES_DB=blog
     ports:
-      # Published so host-side runs (cargo leptos watch, make blog/ingest)
+      # Published so host-side runs (make dev/run, make blog/ingest)
       # reach the same database — loopback only (SECURITY.md SEC-009): a bare
       # "5432:5432" binds every interface, offering blog/blog to the local
       # network.
@@ -35,10 +35,20 @@ services:
     ports:
       # Loopback only (SEC-009); use a real tunnel if another device needs it.
       - "127.0.0.1:3000:3000"
-      - "127.0.0.1:3001:3001"
+    # Passes the stop signal on, so a restart does not wait ten seconds.
+    init: true
+    # `up --watch` restarts the container after a change, and `make dev/run`
+    # compiles what changed. The sources are mounted below, so nothing is copied.
+    develop:
+      watch:
+        - path: ./apps/backend
+          action: restart
+        - path: ./crates
+          action: restart
+        - path: ./Cargo.lock
+          action: restart
     volumes:
       - .:/app/.
-
       - cargo-cache:/usr/local/cargo/registry
       - target-cache:/app/target
     environment:

@@ -6,18 +6,19 @@ use leptos_router::hooks::use_params_map;
 
 #[component]
 pub fn BlogPost() -> impl IntoView {
-    let params = use_params_map();
-    let slug = move || params.read().get("slug").unwrap_or_default();
-
-    let post_resource = Resource::new(slug, |slug| async move { get_post_by_slug(slug).await });
+    let slug = use_params_map()
+        .read_untracked()
+        .get("slug")
+        .unwrap_or_default();
 
     view! {
         <div class="blog-post-container">
-            <Suspense fallback=move || {
-                view! { <div class="loading">"Loading post..."</div> }
-            }>
-                {move || Suspend::new(async move {
-                    match post_resource.await {
+            // <Suspense> is not here for its fallback, which never shows. It
+            // keeps the context of the request for the awaited part: without
+            // it the tags of the head are lost (concurrent_pages_keep_their_own_head).
+            <Suspense>
+                {Suspend::new(async move {
+                    match get_post_by_slug(slug).await {
                         Ok(Some(post)) => {
                             view! { <Article post=post/> }.into_any()
                         }
@@ -25,7 +26,6 @@ pub fn BlogPost() -> impl IntoView {
                         Ok(None) => {
                             // A real 404: without it every made-up slug is a
                             // "soft 404" that crawlers index as a page.
-                            #[cfg(feature = "ssr")]
                             crate::app::set_response_status(axum::http::StatusCode::NOT_FOUND);
                             view! {
                                 <Title text="Post not found"/>
@@ -38,10 +38,9 @@ pub fn BlogPost() -> impl IntoView {
                                 .into_any()
                         }
 
-                        // The error is logged server-side (api.rs) and its
-                        // text is never shown: it could describe the database.
+                        // The error is logged in api.rs and its text is never
+                        // shown: it could describe the database.
                         Err(_) => {
-                            #[cfg(feature = "ssr")]
                             crate::app::set_response_status(
                                 axum::http::StatusCode::INTERNAL_SERVER_ERROR,
                             );
@@ -57,7 +56,6 @@ pub fn BlogPost() -> impl IntoView {
                         }
                     }
                 })}
-
             </Suspense>
         </div>
     }

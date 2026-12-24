@@ -1,30 +1,17 @@
 # Same digest-pinned base as the production builder (SECURITY.md SEC-006),
-# with the same C toolchain for AWS-LC and ring.
+# with the same C toolchain for AWS-LC.
 FROM rust:1.100-alpine3.24@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915
 
-# Install dependencies
-RUN apk add --no-cache cmake curl g++ make
-RUN rustup target add wasm32-unknown-unknown
-# cargo-leptos 0.2.46 bundles the wasm-bindgen CLI 0.2.104, which MUST match the
-# pinned `wasm-bindgen = "=0.2.104"` in Cargo.toml. If you bump one, bump both —
-# and re-pin the installer hash (SECURITY.md SEC-006). The script embeds a
-# sha256 per platform tarball it downloads, so verifying the script extends the
-# chain of custody to the cargo-leptos binary itself. On Alpine it installs the
-# musl build.
-RUN curl --proto '=https' --tlsv1.2 -fsSL -o /tmp/cargo-leptos-installer.sh \
-      https://github.com/leptos-rs/cargo-leptos/releases/download/v0.2.46/cargo-leptos-installer.sh \
- && echo "d12461e2fd1be38e43dcf4b6ba43abf3f8ddf2689c06c2b0aa8bf499c0b796ee  /tmp/cargo-leptos-installer.sh" | sha256sum -c - \
- && sh /tmp/cargo-leptos-installer.sh \
- && rm /tmp/cargo-leptos-installer.sh
+RUN apk add --no-cache cmake g++ make
 
 WORKDIR /app
 
-# Expose both the application port and hot-reload port
-EXPOSE 3000
-EXPOSE 3001
-
-# Set environment variables for development
+# The toolchain inside the image, as in the Dockerfile (SEC-046).
+ENV RUSTUP_TOOLCHAIN=$RUST_VERSION
 ENV RUST_LOG="debug"
+# Inside the container only: compose publishes the port on loopback (SEC-009).
+ENV LEPTOS_SITE_ADDR="0.0.0.0:3000"
 
-# Build the CSS bundle from its parts, then run cargo-leptos from the app crate.
-CMD ["sh", "-c", "cat apps/backend/style/parts/*.css > apps/backend/style/main.css && cd apps/backend && cargo leptos watch --hot-reload"]
+EXPOSE 3000
+
+CMD ["make", "dev/run"]
