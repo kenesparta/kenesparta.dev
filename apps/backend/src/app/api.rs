@@ -1,14 +1,21 @@
-//! Leptos server functions (the HTTP edge of the blog BC).
+//! What the pages read from the blog BC.
 //!
-//! The function bodies run only on the server; there they pull the dependency
-//! `Container` from the reactive context and delegate to the use cases. On the
-//! client the `#[server]` macro replaces the body with a network call.
+//! Plain functions that a page awaits while it renders. They pull the dependency
+//! `Container` from the reactive context and delegate to the use cases. No HTTP
+//! route reaches them (SECURITY.md SEC-057).
 
 use bc_blog::application::dto::{BlogPostDTO, BlogPostSummaryDTO};
-use leptos::prelude::*;
+use leptos::prelude::use_context;
+use thiserror::Error;
 
-#[cfg(feature = "ssr")]
 use crate::composition::Container;
+
+/// The only failure a page ever sees. The real error — which for a repository
+/// failure carries the SQLx/Postgres message — goes to the server log and
+/// nowhere else (SECURITY.md SEC-005).
+#[derive(Debug, Error)]
+#[error("service unavailable")]
+pub struct Unavailable;
 
 /// Pull the DI container out of the reactive context.
 ///
@@ -19,64 +26,51 @@ use crate::composition::Container;
 /// slash-free `/blog`). `expect_context` would panic there, letting an
 /// unauthenticated `GET /blog/` crash a worker thread; returning an error
 /// degrades that request instead of taking the task down.
-#[cfg(feature = "ssr")]
-fn container() -> Result<Container, ServerFnError> {
+fn container() -> Result<Container, Unavailable> {
     use_context::<Container>().ok_or_else(|| {
         tracing::error!("dependency container missing from request context");
-        ServerFnError::new(UNAVAILABLE)
+        Unavailable
     })
 }
 
-/// The only failure text a client ever receives. The real error — which for
-/// a repository failure carries the SQLx/Postgres message — goes to the server
-/// log and nowhere else (SECURITY.md SEC-005).
-#[cfg(feature = "ssr")]
-const UNAVAILABLE: &str = "service unavailable";
-
-#[server(GetPublishedPosts, "/api")]
 pub async fn get_published_posts(
     limit: Option<i32>,
-) -> Result<Vec<BlogPostSummaryDTO>, ServerFnError> {
+) -> Result<Vec<BlogPostSummaryDTO>, Unavailable> {
     container()?
         .blog
         .list_published
-        // Public input (SECURITY.md SEC-012): whatever the client sends is
-        // folded into [1, 100] — the blog will not reach 100 posts soon, and
-        // the complete listings (sitemap, feed) are server-side callers of the
-        // use case, not of this function.
+        // SECURITY.md SEC-012: whatever a caller asks for is folded into
+        // [1, 100] — the blog will not reach 100 posts soon, and the complete
+        // listings (sitemap, feed) call the use case, not this function.
         .execute(limit.unwrap_or(10).clamp(1, 100))
         .await
         .inspect_err(|error| tracing::error!(error = %error, "listing published posts failed"))
-        .map_err(|_| ServerFnError::new(UNAVAILABLE))
+        .map_err(|_| Unavailable)
 }
 
-#[server(GetPostBySlug, "/api")]
-pub async fn get_post_by_slug(slug: String) -> Result<Option<BlogPostDTO>, ServerFnError> {
+pub async fn get_post_by_slug(slug: String) -> Result<Option<BlogPostDTO>, Unavailable> {
     container()?
         .blog
         .get_by_slug
         .execute(&slug)
         .await
         .inspect_err(|error| tracing::error!(error = %error, slug = %slug, "loading post failed"))
-        .map_err(|_| ServerFnError::new(UNAVAILABLE))
+        .map_err(|_| Unavailable)
 }
 
-#[cfg(all(test, feature = "ssr"))]
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
     use std::task::{Context, Poll, Waker};
 
     use async_trait::async_trait;
-    use bc_blog::application::use_cases::{
-        GetPostById, GetPostBySlug, GetPostMarkdown, ListPublishedPosts, PrunePosts, UpsertPost,
-    };
     use bc_blog::domain::model::BlogPost;
     use bc_blog::domain::repository::{BlogRepository, RepositoryError};
     use leptos::prelude::provide_context;
     use leptos::reactive::owner::Owner;
 
     use super::{get_post_by_slug, get_published_posts};
-    use crate::composition::{BlogUseCases, Container};
+    use crate::composition::wire_repository;
 
     /// What the Postgres adapter produces when the schema is missing — the
     /// kind of detail that must never reach a browser.
@@ -112,7 +106,7 @@ mod tests {
         async fn list_published(&self, limit: i32) -> Result<Vec<BlogPost>, RepositoryError> {
             assert!(
                 (1..=100).contains(&limit),
-                "unclamped client limit reached the repository: {limit}"
+                "unclamped limit reached the repository: {limit}"
             );
             Ok(Vec::new())
         }
@@ -130,19 +124,6 @@ mod tests {
         }
     }
 
-    fn container_of(repo: Arc<dyn BlogRepository>) -> Container {
-        Container {
-            blog: BlogUseCases {
-                list_published: Arc::new(ListPublishedPosts::new(repo.clone())),
-                get_by_slug: Arc::new(GetPostBySlug::new(repo.clone())),
-                get_by_id: Arc::new(GetPostById::new(repo.clone())),
-                get_markdown: Arc::new(GetPostMarkdown::new(repo.clone())),
-                upsert: Arc::new(UpsertPost::new(repo.clone())),
-                prune: Arc::new(PrunePosts::new(repo)),
-            },
-        }
-    }
-
     /// The in-memory repository answers on the first poll; anything else is a
     /// test bug, not something to wait for.
     fn resolve<F: std::future::Future>(future: F) -> F::Output {
@@ -152,15 +133,15 @@ mod tests {
             .poll(&mut Context::from_waker(Waker::noop()))
         {
             Poll::Ready(output) => output,
-            Poll::Pending => panic!("server function did not resolve on the first poll"),
+            Poll::Pending => panic!("the function did not resolve on the first poll"),
         }
     }
 
     /// Runs `call` inside a reactive owner that carries a container over
-    /// `repo`, the way `handle_server_fns` provides it per request.
+    /// `repo`, the way the page routes provide it per request.
     fn with_repo<T>(repo: Arc<dyn BlogRepository>, call: impl FnOnce() -> T) -> T {
         Owner::new().with(|| {
-            provide_context(container_of(repo));
+            provide_context(wire_repository(repo));
             call()
         })
     }
@@ -189,10 +170,10 @@ mod tests {
         }
     }
 
-    // SECURITY.md SEC-012: `limit` is client-controlled; the repository must
-    // only ever see it folded into [1, 100].
+    // SECURITY.md SEC-012: the repository must only ever see `limit` folded
+    // into [1, 100], whoever calls.
     #[test]
-    fn client_limit_is_clamped() {
+    fn the_limit_is_clamped() {
         for limit in [
             Some(i32::MAX),
             Some(101),

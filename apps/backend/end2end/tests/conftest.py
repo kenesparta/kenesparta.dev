@@ -1,7 +1,7 @@
 """Shared fixtures for the end-to-end suite.
 
-The suite does not start the server: `cargo leptos end-to-end` does, or point
-it at one that is already running with `--base-url`. Browser tests use the
+The suite does not start the server: start it with `make dev/run`, or point the
+suite at one that is already running with `--base-url`. Browser tests use the
 `page` fixture from pytest-playwright (a fresh context per test) and relative
 paths, resolved against `base_url`.
 """

@@ -43,9 +43,8 @@ pub fn App() -> impl IntoView {
                         <Route path=StaticSegment("/about") view=About/>
                         // Async SSR for the database-driven pages: the finished
                         // HTML is rendered in place. The default out-of-order
-                        // streaming ships a "Loading..." fallback plus an inert
-                        // <template> swapped in by script — invisible to the AI
-                        // crawlers that do not execute JavaScript.
+                        // streaming sends the content in an inert <template>
+                        // that a script swaps in, and no script runs here.
                         <Route path=StaticSegment("/blog") view=BlogList ssr=SsrMode::Async/>
                         <Route path=path!("/blog/:slug") view=BlogPost ssr=SsrMode::Async/>
                         <Route path=StaticSegment("/experience") view=Experience/>
@@ -57,10 +56,9 @@ pub fn App() -> impl IntoView {
     }
 }
 
-/// Set the status of the SSR response being built (no-op on the client).
+/// Set the status of the response being built.
 /// Callable only where the answer cannot have been streamed yet — which is
 /// why the data-driven routes run `SsrMode::Async`.
-#[cfg(feature = "ssr")]
 pub(crate) fn set_response_status(status: axum::http::StatusCode) {
     if let Some(response) = use_context::<leptos_axum::ResponseOptions>() {
         response.set_status(status);
@@ -71,7 +69,6 @@ pub(crate) fn set_response_status(status: axum::http::StatusCode) {
 /// have crawlers indexing every mistyped URL as its own page ("soft 404").
 #[component]
 fn NotFound() -> impl IntoView {
-    #[cfg(feature = "ssr")]
     set_response_status(axum::http::StatusCode::NOT_FOUND);
 
     view! {
@@ -106,12 +103,10 @@ fn ConditionalNavBar() -> impl IntoView {
     }
 }
 
+/// The document around every page. It has no <HydrationScripts>: the pages are
+/// plain HTML and the site ships no client (SECURITY.md SEC-057).
 pub fn shell(options: LeptosOptions) -> impl IntoView {
     provide_meta_context();
-    // The page's Content-Security-Policy, bound to this request's nonce (the
-    // one <HydrationScripts> stamps on its inline script). SECURITY.md SEC-004.
-    #[cfg(feature = "ssr")]
-    crate::security::provide_csp(&options);
 
     view! {
         <!DOCTYPE html>
@@ -119,16 +114,12 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
             <head>
                 <meta charset="utf-8"/>
                 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-                <AutoReload options=options.clone() />
-                // The bundle's stylesheet, by its hashed name in a release
-                // build (LEPTOS_HASH_FILES, read from hash.txt beside the
-                // binary) and by the plain one under `cargo leptos watch`,
-                // whose reloader swaps it by the `leptos` id. In the <head>
-                // itself the parser finds it at once, which is why the
-                // separate preload link that App used to carry is gone.
-                <HashedStylesheet options=options.clone() id="leptos"/>
-                <HydrationScripts options/>
-                <MetaTags/>
+                // By its hashed name in the image (LEPTOS_HASH_FILES, read
+                // from hash.txt beside the binary) and by the plain one in
+                // development. It stands first, so the parser finds it at once.
+                <HashedStylesheet options/>
+                // The tags that the pages register go before </head>. Without
+                // <MetaTags/> here, they leave no marker behind.
             </head>
             <body>
                 <App/>

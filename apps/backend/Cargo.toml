@@ -5,83 +5,52 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-[lib]
-crate-type = ["cdylib", "rlib"]
-
 [lints.rust]
 unsafe_code = "forbid"
 
 [dependencies]
-# UI Leptos: compiled to wasm for hydration and native for SSR.
-leptos.workspace = true
-leptos_meta.workspace = true
-leptos_router.workspace = true
+# UI: Leptos renders the pages to HTML on the server. The site ships no client,
+# so there is no `hydrate` feature and no wasm build (SECURITY.md SEC-057).
+leptos = { workspace = true, features = ["ssr"] }
+leptos_meta = { workspace = true, features = ["ssr"] }
+leptos_router = { workspace = true, features = ["ssr"] }
+leptos_axum.workspace = true
 serde.workspace = true
-# JSON-LD (schema.org) blocks rendered by the UI on both targets.
+# JSON-LD (schema.org) blocks rendered by the UI.
 serde_json.workspace = true
 utc-time = { path = "../../crates/utc-time" }
 
-# Bounded Context. Its domain is pure data, so it compiles to wasm too and the
-# UI can use its DTOs directly (no view-model duplication). Only the concrete
-# adapters and wiring below are server-only.
+# Bounded Context. Its domain is pure data, so the UI uses its DTOs directly (no
+# view-model duplication).
 bc-blog = { path = "../../crates/bc-blog" }
 
-# Hydration-only (wasm artifact).
-console_error_panic_hook = { workspace = true, optional = true }
-wasm-bindgen = { workspace = true, optional = true }
-
-# Server-only (feature `ssr`): runtime, HTTP and the Postgres adapter.
-leptos_axum = { workspace = true, optional = true }
-axum = { workspace = true, optional = true }
-tokio = { workspace = true, optional = true }
-tower-http = { workspace = true, optional = true }
-async-trait = { workspace = true, optional = true }
-sqlx = { workspace = true, optional = true }
-thiserror = { workspace = true, optional = true }
-uuid = { workspace = true, optional = true }
-url = { version = "2", optional = true }
-percent-encoding = { version = "2", optional = true }
-tracing = { workspace = true, optional = true }
-tracing-subscriber = { workspace = true, optional = true }
+# Runtime, HTTP and the Postgres adapter.
+axum.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+async-trait.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+url = "2"
+percent-encoding = "2"
+tracing.workspace = true
+tracing-subscriber.workspace = true
+# The IAM token Aurora DSQL takes as a password (personal-infra §5.22).
+# aws-config finds the credentials — the execution role's on Lambda, the SSO
+# profile on the laptop — and aws-sdk-dsql signs the token locally; minting one
+# makes no network call.
+aws-config = { version = "1.8", default-features = false, features = ["rt-tokio", "default-https-client", "sso", "credentials-process"] }
+aws-sdk-dsql = { version = "1.81", default-features = false, features = ["rt-tokio", "default-https-client"] }
 
 # Ingest CLI only (feature `ingest`): markdown → HTML + TOML frontmatter.
 pulldown-cmark = { workspace = true, optional = true }
-# Server-only: the IAM token Aurora DSQL takes as a password (personal-infra
-# §5.22). aws-config finds the credentials — the execution role's on Lambda,
-# the SSO profile on the laptop — and aws-sdk-dsql signs the token locally;
-# minting one makes no network call.
-aws-config = { version = "1.8", optional = true, default-features = false, features = ["rt-tokio", "default-https-client", "sso", "credentials-process"] }
-aws-sdk-dsql = { version = "1.81", optional = true, default-features = false, features = ["rt-tokio", "default-https-client"] }
 toml = { workspace = true, optional = true }
 
 [features]
 default = []
-hydrate = ["leptos/hydrate", "dep:console_error_panic_hook", "dep:wasm-bindgen"]
-ssr = [
-    "leptos/ssr",
-    # Per-request nonce for the inline hydration script, so the Content-
-    # Security-Policy can forbid every other inline script (SECURITY.md
-    # SEC-004). Server-only: the wasm build never generates one.
-    "leptos/nonce",
-    "leptos_meta/ssr",
-    "leptos_router/ssr",
-    "dep:leptos_axum",
-    "dep:axum",
-    "dep:tokio",
-    "dep:tower-http",
-    "dep:async-trait",
-    "dep:sqlx",
-    "dep:thiserror",
-    "dep:uuid",
-    "dep:url",
-    "dep:percent-encoding",
-    "dep:tracing",
-    "dep:tracing-subscriber",
-    "dep:aws-config",
-    "dep:aws-sdk-dsql",
-]
 # The `ingest` bin: everything the server has, plus the markdown pipeline.
-ingest = ["ssr", "dep:pulldown-cmark", "dep:toml"]
+ingest = ["dep:pulldown-cmark", "dep:toml"]
 
 [dev-dependencies]
 tower.workspace = true
@@ -89,32 +58,6 @@ tower.workspace = true
 [[bin]]
 name = "ingest"
 path = "src/bin/ingest.rs"
-# Keeps the bin out of `cargo leptos build` / the Docker image: cargo skips
-# bins whose required features are off.
+# Keeps the bin out of the Docker image: cargo skips bins whose required
+# features are off.
 required-features = ["ingest"]
-
-[package.metadata.leptos]
-output-name = "kenespartadev"
-# The package has two bins (backend + ingest); tell cargo-leptos which one is
-# the server.
-bin-target = "backend"
-site-root = "target/kdevsite"
-site-pkg-dir = "pkg"
-style-file = "style/main.css"
-assets-dir = "public"
-site-addr = "0.0.0.0:3000"
-reload-port = 3001
-end2end-cmd = "uv run --locked pytest"
-# Relative to the workspace root, not to this package: cargo-leptos chdirs to
-# the workspace root before running end2end-cmd.
-end2end-dir = "apps/backend/end2end"
-browserquery = "defaults"
-env = "DEV"
-wasm-opt = true
-
-bin-features = ["ssr"]
-bin-default-features = false
-
-lib-features = ["hydrate"]
-lib-default-features = false
-lib-profile-release = "wasm-release"

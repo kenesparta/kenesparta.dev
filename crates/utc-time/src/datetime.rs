@@ -47,8 +47,8 @@ impl DateTime {
         nanosecond: NANOS_PER_SECOND - 1,
     };
 
-    /// The current time, from the system clock or, in a browser, from
-    /// `Date.now()`. A clock set outside 1970 to 9999 reads as the nearer end.
+    /// The current time, from the system clock. A clock set outside 1970 to
+    /// 9999 reads as the nearer end.
     #[must_use]
     pub fn now() -> Self {
         Self::UNIX_EPOCH

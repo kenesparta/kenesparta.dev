@@ -23,7 +23,7 @@ pub fn PageMeta(
 ) -> impl IntoView {
     let url = format!("{SITE_URL}{path}");
     view! {
-        <Title text=title.clone()/>
+        <Title text=title_text(&title)/>
         <Meta name="description" content=description.clone()/>
         <Link rel="canonical" href=url.clone()/>
         <Meta property="og:url" content=url/>
@@ -32,6 +32,13 @@ pub fn PageMeta(
         <Meta property="og:description" content=description/>
         <Meta property="og:image" content=ICON_URL/>
     }
+}
+
+/// The text of `<title>`, which `leptos_meta` writes without escaping it. A
+/// title that holds `</title>` would otherwise close the element, and one that
+/// holds `<!>` would lose it (markup.rs).
+fn title_text(title: &str) -> String {
+    title.replace('&', "&amp;").replace('<', "&lt;")
 }
 
 /// Serialize a schema.org value for embedding in a `<script>` element.

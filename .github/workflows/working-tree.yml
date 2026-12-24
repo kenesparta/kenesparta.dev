@@ -35,7 +35,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository && '--fork' || '' }}
         run: python3 .github/working-tree/guard.py pr ${FORK:+"$FORK"} -- "$BRANCH" "$TITLE" "$BASE" "$HEAD_SHA"
-      # The toolchain, the wasm target and the components in rust-toolchain.toml.
+      # The toolchain and the components in rust-toolchain.toml.
       - name: Install the pinned Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - name: Install cargo-audit

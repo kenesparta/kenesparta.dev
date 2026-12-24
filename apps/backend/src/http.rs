@@ -1,8 +1,7 @@
-//! HTTP wiring: server state, the Leptos server-function handler and the
-//! complete router with its middleware stack.
+//! HTTP wiring: server state and the complete router with its middleware stack.
 
 use axum::Router;
-use axum::extract::{FromRef, Request, State};
+use axum::extract::{FromRef, Request};
 use axum::handler::Handler;
 use axum::http::StatusCode;
 use axum::middleware::Next;
@@ -22,11 +21,10 @@ use crate::app::{App, shell};
 use crate::composition::Container;
 use crate::dsql::Refresher;
 use crate::origin_gate::OriginGate;
-use crate::{dsql, origin_gate, security, seo, telemetry};
+use crate::{dsql, markup, origin_gate, security, seo, telemetry};
 
-/// The largest request body the site reads. Its only bodies are the arguments of
-/// two read-only server functions, and Leptos reads those with no limit of its
-/// own (SECURITY.md SEC-042).
+/// The largest request body the site accepts. No route reads one: this is the
+/// limit for the day one does (SECURITY.md SEC-042).
 const MAX_BODY_BYTES: usize = 16 * 1024;
 
 /// Router state: Leptos options, the dependency container, the origin gate
@@ -68,24 +66,10 @@ async fn refuse_undecodable_url(request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
-/// Handle Leptos server functions with the `Container` available in the
-/// reactive context (functions retrieve it with `use_context`).
-pub async fn handle_server_fns(
-    State(state): State<ServerState>,
-    request: Request,
-) -> impl IntoResponse {
-    let container = state.container.clone();
-    leptos_axum::handle_server_fns_with_context(
-        move || leptos::context::provide_context(container.clone()),
-        request,
-    )
-    .await
-}
-
 /// The pages' routes, listed once per process. While Leptos lists them it stops
-/// every resource in the process from loading, and a page that renders in that
-/// moment waits forever. The server lists them before it listens; the tests
-/// build the app many times, in parallel with pages that render.
+/// every resource in the process from loading, and a page that waited for one in
+/// that moment would wait forever. The server lists them before it listens; the
+/// tests build the app many times, in parallel with pages that render.
 static ROUTES: LazyLock<Vec<AxumRouteListing>> = LazyLock::new(|| generate_route_list(App));
 
 /// The whole application: the routes and Leptos pages, inside every middleware.
@@ -95,8 +79,6 @@ pub fn build_app(state: ServerState) -> Router {
     let db_refresh = state.db_refresh.clone();
 
     let router = Router::new()
-        // Leptos server functions, with the container in the reactive context.
-        .route("/api/{*fn_name}", axum::routing::any(handle_server_fns))
         // Crawler endpoints (robots.txt is a static asset in public/).
         .route("/sitemap.xml", axum::routing::get(seo::sitemap))
         .route("/feed.xml", axum::routing::get(seo::feed))
@@ -104,7 +86,7 @@ pub fn build_app(state: ServerState) -> Router {
         // Publicly `/blog/{slug}.md`; the layer below rewrites it to this
         // internal path, which the router can actually express.
         .route("/blog-md/{slug}", axum::routing::get(seo::post_markdown))
-        // Leptos pages (SSR + hydration).
+        // Leptos pages, with the container in the reactive context.
         .leptos_routes_with_context(
             &state,
             ROUTES.clone(),
@@ -127,6 +109,9 @@ pub fn build_app(state: ServerState) -> Router {
                 ),
             ),
         )
+        // Inside the compression and around the 404 page above: what Leptos
+        // leaves for a client in the browser comes out (SEC-057).
+        .layer(axum::middleware::from_fn(markup::plain_html))
         .layer(CompressionLayer::new())
         // The DSQL token is renewed before any handler can open a connection
         // with a stale one (personal-infra G52). A no-op off DSQL.
@@ -150,17 +135,17 @@ fn with_middleware(router: Router, origin_gate: OriginGate) -> Router {
         .fallback_service(router)
         .layer(axum::middleware::from_fn(seo::rewrite_markdown_suffix))
         // Collapse trailing slashes before routing (outside the rewrite, so it
-        // sees the public URI). `/blog/` otherwise reaches the context-less
-        // error handler and the data resource panics the worker — a crafted
-        // URL must not take a thread down.
+        // sees the public URI). `/blog/` would otherwise reach the context-less
+        // error handler and, before this, panicked the worker inside the page's
+        // query — a crafted URL must not take a thread down.
         .layer(axum::middleware::from_fn(seo::redirect_trailing_slash))
         // Before the redirect too, which would otherwise repeat a refused URL.
         .layer(axum::middleware::from_fn(refuse_undecodable_url))
         // Outside everything that can panic and inside the headers and the
         // logs, so the 500 carries the first and reaches the second.
         .layer(catch_panics())
-        // Out here rather than on the router, because `leptos_routes` registers
-        // the server functions on routes of its own.
+        // Out here rather than on the router, so it covers every route that
+        // anything adds.
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         // Only requests that came through CloudFront get past here (SEC-025).
         // Outside the rewrites, so a refused request does no work; inside the
@@ -186,41 +171,60 @@ fn with_middleware(router: Router, origin_gate: OriginGate) -> Router {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::Duration;
 
+    use async_trait::async_trait;
     use axum::Router;
-    use axum::body::Body;
+    use axum::body::{Body, Bytes};
     use axum::http::{HeaderMap, Request, StatusCode};
+    use bc_blog::domain::model::{BlogPost, PostStatus};
+    use bc_blog::domain::repository::{BlogRepository, RepositoryError};
     use leptos::prelude::LeptosOptions;
     use sqlx::postgres::PgPoolOptions;
     use tower::ServiceExt;
 
     use super::{ServerState, build_app, with_middleware};
-    use crate::composition::wire;
+    use crate::caching;
+    use crate::composition::{Container, wire, wire_repository};
+    use crate::origin_gate::OriginGate;
     use crate::security::CSP_HEADER;
 
     /// The real app over a pool that never connects: pages without data
     /// render normally, data routes fail fast with a 500.
     fn app() -> axum::Router {
-        app_with_gate(crate::origin_gate::OriginGate::disabled())
+        app_with_gate(OriginGate::disabled())
     }
 
-    fn app_with_gate(origin_gate: crate::origin_gate::OriginGate) -> axum::Router {
+    fn app_with_gate(origin_gate: OriginGate) -> axum::Router {
         app_with(origin_gate, "target/no-site")
     }
 
-    fn app_with(origin_gate: crate::origin_gate::OriginGate, site_root: &str) -> axum::Router {
+    fn app_with(origin_gate: OriginGate, site_root: &str) -> axum::Router {
         let pool = PgPoolOptions::new()
             .acquire_timeout(Duration::from_secs(1))
             .connect_lazy("postgres://nobody@127.0.0.1:1/none")
             .expect("lazy pool only parses the url");
-        let leptos_options = LeptosOptions::builder()
+        app_of(options(site_root), wire(pool), origin_gate)
+    }
+
+    /// What the LEPTOS_* variables of the image say, without the hashed name.
+    fn options(site_root: &str) -> LeptosOptions {
+        LeptosOptions::builder()
             .output_name("kenespartadev")
             .site_root(site_root)
-            .build();
+            .site_pkg_dir("assets")
+            .build()
+    }
+
+    fn app_of(
+        leptos_options: LeptosOptions,
+        container: Container,
+        origin_gate: OriginGate,
+    ) -> axum::Router {
         build_app(ServerState {
             leptos_options,
-            container: wire(pool),
+            container,
             origin_gate,
             db_refresh: None,
         })
@@ -333,22 +337,22 @@ mod tests {
         use crate::origin_gate::{HEADER, OriginGate};
 
         let site_root = std::env::temp_dir().join(format!("kdevsite-{}", std::process::id()));
-        std::fs::create_dir_all(site_root.join("pkg")).expect("site root");
-        std::fs::write(site_root.join("pkg/app.js"), "served").expect("asset");
+        std::fs::create_dir_all(site_root.join("assets")).expect("site root");
+        std::fs::write(site_root.join("assets/app.css"), "served").expect("asset");
 
         crate::telemetry::init();
         let gate = OriginGate::from_values(Some("fixture".into()), None, true).expect("gate");
         let app = app_with(gate.clone(), site_root.to_str().expect("UTF-8 path"));
-        let broken = Router::new().route("/pkg/broken", axum::routing::get(panicking));
+        let broken = Router::new().route("/assets/broken", axum::routing::get(panicking));
         let broken = with_middleware(broken, gate);
         for (app, path, credential, expected) in [
-            (&app, "/pkg/app.js", "wrong", StatusCode::FORBIDDEN),
+            (&app, "/assets/app.css", "wrong", StatusCode::FORBIDDEN),
             (&app, "/favicon.ico", "wrong", StatusCode::FORBIDDEN),
-            (&app, "/pkg/app.js", "fixture", StatusCode::OK),
+            (&app, "/assets/app.css", "fixture", StatusCode::OK),
             (&app, "/favicon.ico", "fixture", StatusCode::NOT_FOUND),
             (
                 &broken,
-                "/pkg/broken",
+                "/assets/broken",
                 "fixture",
                 StatusCode::INTERNAL_SERVER_ERROR,
             ),
@@ -380,7 +384,11 @@ mod tests {
             .collect();
         assert_eq!(
             logged,
-            ["/pkg/app.js 403", "/favicon.ico 403", "/pkg/broken 500"]
+            [
+                "/assets/app.css 403",
+                "/favicon.ico 403",
+                "/assets/broken 500"
+            ]
         );
     }
 
@@ -419,7 +427,7 @@ mod tests {
     #[tokio::test]
     async fn a_panicking_handler_answers_an_empty_500() {
         let router = Router::new().route("/", axum::routing::get(panicking));
-        let app = with_middleware(router, crate::origin_gate::OriginGate::disabled());
+        let app = with_middleware(router, OriginGate::disabled());
         let request = Request::get("/").body(Body::empty()).expect("request");
         let response = app.oneshot(request).await.expect("router");
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -462,10 +470,7 @@ mod tests {
 
     #[tokio::test]
     async fn request_bodies_are_limited_on_every_route() {
-        use leptos::server_fn::ServerFn;
-
-        let function = <crate::app::api::GetPostBySlug as ServerFn>::PATH;
-        for path in [function, "/api/none", "/about"] {
+        for path in ["/about", "/blog/a-post", "/api/none"] {
             let body = format!("slug={}", "a".repeat(17 * 1024));
             let request = Request::post(path)
                 .header("content-type", "application/x-www-form-urlencoded")
@@ -476,14 +481,20 @@ mod tests {
             assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE, "{path}");
             assert_static_headers(response.headers());
         }
-        // Without a declared length the limit applies while the body is read,
-        // and the server function reports it as an error of its own.
-        let request = Request::post(function)
-            .header("content-type", "application/x-www-form-urlencoded")
-            .body(Body::from(format!("slug={}", "a".repeat(17 * 1024))))
-            .expect("request");
-        let response = app().oneshot(request).await.expect("router");
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        // Without a declared length the limit applies while a body is read. No
+        // route of the site reads one, so this handler does.
+        let reader = Router::new().route("/", axum::routing::post(|_: Bytes| async {}));
+        let app = with_middleware(reader, OriginGate::disabled());
+        for (length, expected) in [
+            (16 * 1024, StatusCode::OK),
+            (17 * 1024, StatusCode::PAYLOAD_TOO_LARGE),
+        ] {
+            let request = Request::post("/")
+                .body(Body::from("a".repeat(length)))
+                .expect("request");
+            let response = app.clone().oneshot(request).await.expect("router");
+            assert_eq!(response.status(), expected, "{length}");
+        }
     }
 
     #[test]
@@ -541,10 +552,22 @@ mod tests {
     }
 
     async fn get(path: &str) -> (StatusCode, HeaderMap, String) {
-        let response = app()
-            .oneshot(Request::get(path).body(Body::empty()).expect("request"))
-            .await
-            .expect("router never fails");
+        send(app(), "GET", path, "").await
+    }
+
+    async fn send(
+        app: Router,
+        method: &str,
+        path: &str,
+        encoding: &str,
+    ) -> (StatusCode, HeaderMap, String) {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("accept-encoding", encoding)
+            .body(Body::empty())
+            .expect("request");
+        let response = app.oneshot(request).await.expect("router never fails");
         let status = response.status();
         let headers = response.headers().clone();
         let body = axum::body::to_bytes(response.into_body(), 1 << 20)
@@ -573,49 +596,271 @@ mod tests {
         assert!(header(headers, "permissions-policy").contains("camera=()"));
     }
 
-    /// The nonce in the policy and the nonce on the hydration script.
-    fn nonces(headers: &HeaderMap, body: &str) -> (String, String) {
-        let policy = header(headers, CSP_HEADER.as_str());
-        let start = policy.find("'nonce-").expect("policy has a nonce") + "'nonce-".len();
-        let end = policy[start..].find('\'').expect("nonce closes") + start;
-        let in_policy = policy[start..end].to_owned();
-        let marker = "<script type=\"module\" nonce=\"";
-        let start = body.find(marker).expect("hydration script carries a nonce") + marker.len();
-        let end = body[start..].find('"').expect("attribute closes") + start;
-        (in_policy, body[start..end].to_owned())
+    /// Every kind of page, with its status over [`Posts`].
+    const PAGES: [(&str, StatusCode); 9] = [
+        ("/", StatusCode::OK),
+        ("/about", StatusCode::OK),
+        ("/experience", StatusCode::OK),
+        ("/projects", StatusCode::OK),
+        ("/blog", StatusCode::OK),
+        ("/blog/a-post", StatusCode::OK),
+        ("/blog/a-draft", StatusCode::NOT_FOUND),
+        ("/no-such-page", StatusCode::NOT_FOUND),
+        // Where the server functions were: a browser that still has the old
+        // client gets the 404 page.
+        ("/api/get_published_posts", StatusCode::NOT_FOUND),
+    ];
+
+    const TITLE: &str = "The <!> tag & </html> </title> \"quoted\"";
+    const CONTENT: &str = "<p>one</p><!-- a note --></html>\
+        <pre><code>&lt;!&gt; &lt;/html&gt;</code></pre><p>end</p>";
+
+    /// One published post, whose fields hold what the clean-up looks for, and
+    /// one draft. Every answer takes a moment, as a database does: Leptos takes
+    /// another path when the data is there at once.
+    struct Posts;
+
+    impl Posts {
+        async fn answer<T>(&self, value: T) -> Result<T, RepositoryError> {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            Ok(value)
+        }
     }
 
-    #[tokio::test]
-    async fn rendered_page_gets_a_policy_bound_to_its_hydration_nonce() {
-        let (status, headers, body) = get("/").await;
-        assert_eq!(status, StatusCode::OK);
-        assert_static_headers(&headers);
-        let (in_policy, on_script) = nonces(&headers, &body);
-        assert_eq!(in_policy, on_script);
-        assert!(in_policy.len() >= 16, "nonce too short: {in_policy}");
-        let policy = header(&headers, CSP_HEADER.as_str());
-        assert!(policy.contains("'wasm-unsafe-eval'"));
-        assert!(policy.contains("frame-ancestors 'none'"));
-        assert!(
-            !policy.contains("ws://"),
-            "no hot-reload socket outside watch mode"
+    fn post(slug: &str, status: PostStatus) -> BlogPost {
+        let mut post = BlogPost::new(
+            TITLE.to_owned(),
+            slug.to_owned(),
+            CONTENT.to_owned(),
+            "source <!> </html>".to_owned(),
+            "a <!> summary".to_owned(),
+            "an <!> author".to_owned(),
+            vec!["<!>".to_owned()],
         );
+        post.published_at = (status == PostStatus::Published).then_some(1_700_000_000);
+        post.status = status;
+        post
+    }
+
+    #[async_trait]
+    impl BlogRepository for Posts {
+        async fn list_published(&self, _: i32) -> Result<Vec<BlogPost>, RepositoryError> {
+            self.answer(vec![post("a-post", PostStatus::Published)])
+                .await
+        }
+        async fn find_by_slug(&self, slug: &str) -> Result<Option<BlogPost>, RepositoryError> {
+            self.answer(match slug {
+                "a-post" | "b-post" => Some(post(slug, PostStatus::Published)),
+                "a-draft" => Some(post(slug, PostStatus::Draft)),
+                _ => None,
+            })
+            .await
+        }
+        async fn find_by_id(&self, _: &str) -> Result<Option<BlogPost>, RepositoryError> {
+            unreachable!("no page looks a post up by id")
+        }
+        async fn upsert(&self, _: &BlogPost) -> Result<(), RepositoryError> {
+            unreachable!("the server never writes")
+        }
+        async fn delete_not_in(&self, _: &[String]) -> Result<Vec<String>, RepositoryError> {
+            unreachable!("the server never writes")
+        }
+    }
+
+    fn app_with_posts() -> Router {
+        app_of(
+            options("target/no-site"),
+            wire_repository(Arc::new(Posts)),
+            OriginGate::disabled(),
+        )
+    }
+
+    /// The contents of the page's `<script>` elements, each of which must be
+    /// data that no browser runs.
+    fn json_ld(path: &str, page: &str) -> Vec<serde_json::Value> {
+        page.split("<script")
+            .skip(1)
+            .map(|script| {
+                let data = script
+                    .strip_prefix(" type=\"application/ld+json\">")
+                    .and_then(|rest| rest.split_once("</script>"))
+                    .unwrap_or_else(|| panic!("{path} has a script that runs: {script:.80}"));
+                serde_json::from_str(data.0).expect("valid JSON-LD")
+            })
+            .collect()
+    }
+
+    // SEC-057. A Leptos upgrade that adds a marker of its own fails here.
+    #[tokio::test]
+    async fn pages_are_plain_html_without_a_client() {
+        let healthy = PAGES.map(|(path, status)| (app_with_posts(), path, status));
+        // The pool in `app()` is dead, so the data pages answer with their error.
+        let failing =
+            ["/blog", "/blog/a-post"].map(|path| (app(), path, StatusCode::INTERNAL_SERVER_ERROR));
+        for (app, path, expected) in healthy.into_iter().chain(failing) {
+            let (status, headers, page) = send(app, "GET", path, "").await;
+            assert_eq!(status, expected, "{path}");
+            assert_static_headers(&headers);
+            assert_eq!(header(&headers, "content-type"), "text/html; charset=utf-8");
+
+            assert!(page.starts_with("<!DOCTYPE html><html"), "{path}");
+            assert!(page.contains("<title>"), "{path} has no title");
+            assert!(page.ends_with("</body></html>"), "{path}");
+            let page = page.replace("<!-- a note -->", "");
+            for marker in [
+                "<!>",
+                "<!--",
+                "id=\"leptos\"",
+                "/pkg/",
+                "nonce",
+                "modulepreload",
+                "<template",
+                "__RESOLVED_RESOURCES",
+                "__INCOMPLETE_CHUNKS",
+            ] {
+                assert!(!page.contains(marker), "{path} contains {marker}");
+            }
+            json_ld(path, &page);
+        }
     }
 
     #[tokio::test]
-    async fn every_request_gets_a_fresh_nonce() {
-        let (_, first, body_a) = get("/").await;
-        let (_, second, body_b) = get("/").await;
-        assert_ne!(nonces(&first, &body_a).0, nonces(&second, &body_b).0);
+    async fn a_post_keeps_everything_its_author_wrote() {
+        let (_, _, page) = send(app_with_posts(), "GET", "/blog/a-post", "").await;
+        let title = "The &lt;!> tag &amp; &lt;/html> &lt;/title> \"quoted\"";
+        for expected in [
+            &format!("<div class=\"post-content\">{CONTENT}</div>"),
+            &format!("<title>{title} - Ken Esparta</title>"),
+            "<h1 class=\"post-title\">The &lt;!&gt; tag &amp; &lt;/html&gt; &lt;/title&gt;",
+            "<meta name=\"description\" content=\"a &lt;!&gt; summary\">",
+            "<meta property=\"og:type\" content=\"article\">",
+            "<link href=\"https://kenesparta.dev/blog/a-post\" rel=\"canonical\">",
+            "<span class=\"post-author\">an &lt;!&gt; author</span>",
+            "<span class=\"tag\">&lt;!&gt;</span>",
+        ] {
+            assert!(page.contains(expected), "{expected} is not in {page}");
+        }
+        let data = json_ld("/blog/a-post", &page);
+        assert_eq!(data.len(), 1);
+        assert_eq!(data[0]["@type"], "BlogPosting");
+        assert_eq!(data[0]["headline"], TITLE);
+        assert_eq!(data[0]["description"], "a <!> summary");
+
+        let (_, _, home) = send(app_with_posts(), "GET", "/", "").await;
+        assert_eq!(json_ld("/", &home)[0]["@type"], "Person");
+
+        // The Markdown variant and the feeds are not pages: nothing is cleaned.
+        let (status, headers, source) = send(app_with_posts(), "GET", "/blog/a-post.md", "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            header(&headers, "content-type"),
+            "text/markdown; charset=utf-8"
+        );
+        assert_eq!(source, format!("# {TITLE}\n\nsource <!> </html>"));
+        let (_, _, llms) = send(app_with_posts(), "GET", "/llms.txt", "").await;
+        assert!(llms.contains(TITLE), "{llms}");
+        assert!(llms.contains("a <!> summary"), "{llms}");
+    }
+
+    /// The tags in the head come from inside the awaited part of the page. They
+    /// must find the context of their own request on whatever thread the query
+    /// ends, so this runs like the server does: several threads and requests.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_pages_keep_their_own_head() {
+        let requests = (0..200).map(|n| {
+            tokio::spawn(async move {
+                let slug = ["a-post", "b-post", "none-such"][n % 3];
+                let path = format!("/blog/{slug}");
+                (slug, send(app_with_posts(), "GET", &path, "").await.2)
+            })
+        });
+        for request in requests.collect::<Vec<_>>() {
+            let (slug, page) = request.await.expect("request");
+            let canonicals: Vec<&str> = page
+                .split("<link ")
+                .filter(|tag| tag.contains("rel=\"canonical\""))
+                .collect();
+            if slug == "none-such" {
+                assert!(page.contains("<title>Post not found"), "{page}");
+                assert!(canonicals.is_empty(), "{canonicals:?}");
+            } else {
+                assert!(page.contains("<title>The &lt;!> tag"), "{slug}: {page}");
+                assert_eq!(canonicals.len(), 1, "{slug}: {page}");
+                assert!(
+                    canonicals[0].contains(&format!("/blog/{slug}\"")),
+                    "{canonicals:?}"
+                );
+            }
+        }
     }
 
     #[tokio::test]
-    async fn not_found_page_is_a_rendered_page_too() {
-        let (status, headers, body) = get("/no-such-page").await;
+    async fn head_answers_like_get_without_the_page() {
+        for (path, expected) in PAGES {
+            for encoding in ["", "gzip"] {
+                let (status, get, page) = send(app_with_posts(), "GET", path, encoding).await;
+                let (head_status, head, nothing) =
+                    send(app_with_posts(), "HEAD", path, encoding).await;
+                assert_eq!((status, head_status), (expected, expected), "{path}");
+                assert_eq!(get, head, "{path} {encoding}");
+                assert!(nothing.is_empty(), "{path} {encoding}");
+                if encoding.is_empty() {
+                    assert_eq!(header(&get, "content-length"), page.len().to_string());
+                } else {
+                    assert_eq!(header(&get, "content-encoding"), encoding, "{path}");
+                }
+            }
+        }
+    }
+
+    // SEC-057: the policy of a page allows no script, whatever the page is.
+    #[tokio::test]
+    async fn every_page_gets_the_policy_without_scripts() {
+        for (path, _) in PAGES {
+            let (_, headers, _) = send(app_with_posts(), "GET", path, "").await;
+            let policy = header(&headers, CSP_HEADER.as_str());
+            assert!(policy.starts_with("default-src 'none'; style-src 'self';"));
+            for word in ["script-src", "unsafe", "nonce", "connect-src"] {
+                assert!(!policy.contains(word), "{path}: {policy}");
+            }
+        }
+    }
+
+    // The three parts that have to agree on the name: the Dockerfile's hash.txt,
+    // the link in the page and the lifetime that the file gets.
+    #[tokio::test]
+    async fn the_page_links_a_stylesheet_that_is_kept_for_a_year() {
+        let site_root = std::env::temp_dir().join(format!("kdevsite-css-{}", std::process::id()));
+        std::fs::create_dir_all(site_root.join("assets")).expect("site root");
+        std::fs::write(site_root.join("assets/kenespartadev.0a1b.css"), "p{}").expect("asset");
+        std::fs::write(site_root.join("hash.txt"), "css: 0a1b\n").expect("hash");
+        let mut options = options(site_root.to_str().expect("UTF-8 path"));
+        options.hash_files = true;
+        options.hash_file = site_root
+            .join("hash.txt")
+            .to_str()
+            .expect("UTF-8 path")
+            .into();
+        let app = app_of(
+            options,
+            wire_repository(Arc::new(Posts)),
+            OriginGate::disabled(),
+        );
+
+        let (_, _, page) = send(app.clone(), "GET", "/", "").await;
+        let link = "<link rel=\"stylesheet\" href=\"/assets/kenespartadev.0a1b.css\">";
+        assert!(page.contains(link), "{page}");
+        let (status, headers, css) =
+            send(app.clone(), "GET", "/assets/kenespartadev.0a1b.css", "").await;
+        assert_eq!((status, css.as_str()), (StatusCode::OK, "p{}"));
+        assert_eq!(header(&headers, "content-type"), "text/css");
+        assert_eq!(header(&headers, "cache-control"), caching::FINGERPRINTED);
+
+        // A name from another release is a 404 that nothing may keep.
+        let (status, headers, _) = send(app, "GET", "/assets/kenespartadev.old.css", "").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        assert_static_headers(&headers);
-        let (in_policy, on_script) = nonces(&headers, &body);
-        assert_eq!(in_policy, on_script);
+        assert!(headers.get("cache-control").is_none());
+        std::fs::remove_dir_all(site_root).expect("clean up");
     }
 
     #[tokio::test]

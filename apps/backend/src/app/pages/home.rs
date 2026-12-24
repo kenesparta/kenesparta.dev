@@ -3,7 +3,7 @@ use crate::app::constants::{APP_BUILD, APP_VERSION, BUCKET_URL, META_DESCRIPTION
 use leptos::prelude::*;
 
 /// "v0.5.3 · build 17b2c7e", or just the version when no commit was stamped.
-/// One string, so the footer is a single text node on both sides of hydration.
+/// scripts/deploy_lambda.sh looks for this exact text (SECURITY.md SEC-048).
 fn release_stamp(version: &str, build: Option<&str>) -> String {
     match build {
         Some(commit) => format!("{version} · build {}", commit.get(..7).unwrap_or(commit)),

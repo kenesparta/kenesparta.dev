@@ -1,7 +1,7 @@
 //! Use cases of the blog BC.
 //!
 //! Each use case orchestrates the persistence port and maps the domain model
-//! to the wire DTOs. They depend on the `BlogRepository` trait, never on a
+//! to the DTOs. They depend on the `BlogRepository` trait, never on a
 //! concrete adapter.
 
 use std::sync::Arc;

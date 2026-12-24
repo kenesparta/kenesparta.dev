@@ -13,8 +13,3 @@ missing_docs = "warn"
 
 [dependencies]
 thiserror.workspace = true
-
-# std's clock panics on wasm32-unknown-unknown; `DateTime::now` reads the
-# browser's there. Already in the hydrate build through wasm-bindgen.
-[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
-js-sys = "0.3"

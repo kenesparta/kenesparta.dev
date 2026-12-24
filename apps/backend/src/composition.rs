@@ -1,8 +1,8 @@
 //! Composition / wiring of the backend.
 //!
 //! Instantiates the adapters (PostgreSQL) and injects them into each Bounded
-//! Context's use cases. The `Container` is shared with the Leptos server
-//! functions via context, so it replaces the old global singleton.
+//! Context's use cases. The pages find the `Container` in the Leptos context, so
+//! it replaces the old global singleton.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -88,8 +88,11 @@ pub async fn connect(config: &DatabaseConfig) -> Result<Database, Box<dyn std::e
 /// Wire the use cases over an existing pool. Pure construction, no IO — so
 /// tests can build a `Container` around a lazy pool that never connects.
 pub fn wire(pool: PgPool) -> Container {
-    let repository: Arc<dyn BlogRepository> = Arc::new(PostgresBlogRepository::new(pool));
+    wire_repository(Arc::new(PostgresBlogRepository::new(pool)))
+}
 
+/// The same over any implementation of the port, so tests can bring their own.
+pub fn wire_repository(repository: Arc<dyn BlogRepository>) -> Container {
     let blog = BlogUseCases {
         list_published: Arc::new(ListPublishedPosts::new(repository.clone())),
         get_by_slug: Arc::new(GetPostBySlug::new(repository.clone())),

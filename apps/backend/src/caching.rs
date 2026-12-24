@@ -1,34 +1,33 @@
 //! How long a browser may keep the files this server reads from disk.
 //!
-//! Everything under `site-root` — the `/pkg/` bundle cargo-leptos builds and
-//! the `public/` files it copies beside it — leaves through `leptos_axum`'s
-//! file handler, which says nothing about caching. Left unsaid, a browser
+//! Everything under the site root — the stylesheet in `/assets/` and the
+//! `public/` files beside it — leaves through `leptos_axum`'s file handler,
+//! which says nothing about caching. Left unsaid, a browser
 //! guesses from `Last-Modified`: a stylesheet a week old is kept for most of a
 //! day on that guess, whether or not a deploy has replaced it since.
 //!
 //! [`static_files`] answers explicitly, and the answer turns on one question:
 //! does the file's name change when its bytes do?
 //!
-//! - **`/pkg/` in a release build — yes.** The image is built with
-//!   cargo-leptos's `hash-files`, so the bundle is
-//!   `kenespartadev.<hash>.{css,js,wasm}` and every build is a new set of URLs.
-//!   [`FINGERPRINTED`]: a year, and `immutable`, so a reload does not even ask.
-//! - **`/pkg/` under `cargo leptos watch` — no.** Every rebuild reuses the
-//!   name, so the browser has to ask every time: [`REVALIDATE`]. The switch is
+//! - **`/assets/` in the image — yes.** The Dockerfile puts a hash of the
+//!   stylesheet in its name, `kenespartadev.<hash>.css`, so every change is a
+//!   new URL. [`FINGERPRINTED`]: a year, and `immutable`, so a reload does not
+//!   even ask.
+//! - **`/assets/` in development — no.** `make css` reuses the name, so the
+//!   browser has to ask every time: [`REVALIDATE`]. The switch is
 //!   `LeptosOptions::hash_files`, the same flag that makes `shell()` link the
-//!   hashed names at all, so the two cannot disagree.
-//! - **`public/` — no, but** the icons and the manifest change about once per
-//!   rebrand. [`STABLE_NAME`] is a day: long enough to be a cache, short
-//!   enough that a replaced file ages out without anyone's help.
+//!   hashed name at all, so the two cannot disagree.
+//! - **`public/` — no, but** its files rarely change. [`STABLE_NAME`] is a day:
+//!   long enough to be a cache, short enough that a replaced file ages out
+//!   without anyone's help.
 //!
-//! CloudFront's `/pkg/*` behavior (personal-infra §5.16, `hashed_assets`)
-//! keeps a file for as long as this header says, so the header is also what
-//! makes the edge cache the bundle at all. It may say a year only because the
-//! names are hashed (personal-infra G31).
+//! CloudFront's behavior for hashed names (personal-infra §5.16,
+//! `hashed_assets`) keeps a file for as long as this header says, so the header
+//! is also what makes the edge cache the stylesheet at all. It may say a year
+//! only because the name is hashed (personal-infra G31).
 //!
 //! Rendered pages never pass through here — the layer is mounted on the file
-//! handler alone (`http::build_app`) — so a page, whose CSP carries a nonce
-//! minted for that one render, is never given a lifetime.
+//! handler alone (`http::build_app`) — so a page is never given a lifetime.
 
 use axum::extract::{Request, State};
 use axum::http::header::{ACCEPT_ENCODING, CACHE_CONTROL, VARY};
@@ -71,8 +70,8 @@ pub async fn static_files(
     let headers = response.headers_mut();
     headers.insert(CACHE_CONTROL, HeaderValue::from_static(policy));
 
-    // A release build leaves a `.br` and a `.gz` beside every file, and the
-    // handler picks one from `Accept-Encoding` without saying that it did.
+    // The handler serves the `.br` or `.gz` beside a file when there is one, and
+    // does not say that it chose by `Accept-Encoding`.
     if !varies_on_encoding(headers) {
         headers.append(VARY, HeaderValue::from_name(ACCEPT_ENCODING));
     }
@@ -82,13 +81,13 @@ pub async fn static_files(
 
 /// The `Cache-Control` for the file at `path`.
 pub fn policy_for(options: &LeptosOptions, path: &str) -> &'static str {
-    let pkg_dir = options.site_pkg_dir.trim_matches('/');
-    let in_pkg = path
+    let assets = options.site_pkg_dir.trim_matches('/');
+    let in_assets = path
         .strip_prefix('/')
-        .and_then(|path| path.strip_prefix(pkg_dir))
+        .and_then(|path| path.strip_prefix(assets))
         .is_some_and(|rest| rest.starts_with('/'));
 
-    match (in_pkg, options.hash_files) {
+    match (in_assets, options.hash_files) {
         (true, true) => FINGERPRINTED,
         (true, false) => REVALIDATE,
         (false, _) => STABLE_NAME,
@@ -112,13 +111,14 @@ mod tests {
     fn options(hash_files: bool) -> LeptosOptions {
         LeptosOptions::builder()
             .output_name("kenespartadev")
+            .site_pkg_dir("assets")
             .hash_files(hash_files)
             .build()
     }
 
     #[test]
-    fn the_bundle_is_immutable_only_when_its_names_are_hashed() {
-        let path = "/pkg/kenespartadev.CYlazpjM_Umf42C_ippKIA.css";
+    fn the_stylesheet_is_immutable_only_when_its_name_is_hashed() {
+        let path = "/assets/kenespartadev.0123456789abcdef.css";
 
         assert_eq!(policy_for(&options(true), path), FINGERPRINTED);
         assert_eq!(policy_for(&options(false), path), REVALIDATE);
@@ -140,9 +140,9 @@ mod tests {
     /// A prefix match on the bare string would hand a year to a root file that
     /// merely starts with the same letters.
     #[test]
-    fn only_the_pkg_directory_itself_counts() {
-        assert_eq!(policy_for(&options(true), "/pkg"), STABLE_NAME);
-        assert_eq!(policy_for(&options(true), "/pkgs/x.css"), STABLE_NAME);
-        assert_eq!(policy_for(&options(true), "/pkg.css"), STABLE_NAME);
+    fn only_the_assets_directory_itself_counts() {
+        assert_eq!(policy_for(&options(true), "/assets"), STABLE_NAME);
+        assert_eq!(policy_for(&options(true), "/assetsx/x.css"), STABLE_NAME);
+        assert_eq!(policy_for(&options(true), "/assets.css"), STABLE_NAME);
     }
 }

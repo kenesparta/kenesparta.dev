@@ -73,12 +73,12 @@ pub async fn access_log(request: Request, next: Next) -> Response {
     let started = Instant::now();
     let response = next.run(request).await;
 
-    // Asset fetches (css/js/wasm accompany every page view) would triple the
-    // volume for zero information about who is reading what. The exceptions are
+    // Asset fetches (the stylesheet accompanies every page view) would add
+    // volume and no information about who is reading what. The exceptions are
     // a refusal, which only the origin gate answers with a 403, and a failure
     // (SECURITY.md SEC-044). A 404 stays quiet: the site has no favicon.
     let status = response.status();
-    let asset = path.starts_with("/pkg/") || path == "/favicon.ico";
+    let asset = path.starts_with("/assets/") || path == "/favicon.ico";
     if asset && status != StatusCode::FORBIDDEN && !status.is_server_error() {
         return response;
     }

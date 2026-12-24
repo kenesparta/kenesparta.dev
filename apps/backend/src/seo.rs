@@ -100,8 +100,7 @@ pub async fn feed(State(state): State<ServerState>) -> Response {
 
 /// `/llms.txt` — the llmstxt.org index: an H1, a blockquote summary, then
 /// H2-delimited link lists. Points at the `.md` variants rather than the
-/// pages, so an agent that follows a link gets the source instead of hydrated
-/// HTML.
+/// pages, so an agent that follows a link gets the source instead of HTML.
 pub async fn llms_txt(State(state): State<ServerState>) -> Response {
     let posts = match published_posts(&state).await {
         Ok(posts) => posts,
@@ -180,7 +179,7 @@ pub async fn post_markdown(State(state): State<ServerState>, Path(slug): Path<St
 /// a trailing slash, so `/blog/` resolves to the async blog route, but the Axum
 /// route generated for it is the slash-free `/blog` — the trailing-slash form
 /// would fall through to the context-less error handler and, before this,
-/// panic the worker inside the data resource. Normalizing first keeps every
+/// panic the worker inside the page's query. Normalizing first keeps every
 /// data route on the path that carries its dependencies. Runs ahead of
 /// [`rewrite_markdown_suffix`] so `/blog/<slug>.md/` normalizes before rewrite.
 ///
